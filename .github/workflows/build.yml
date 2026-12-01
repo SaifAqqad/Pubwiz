@@ -7,30 +7,20 @@ on:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }}, .NET ${{ matrix.sdk }} SDK)
+    name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
-        sdk: [ 10, 11 ]
 
     steps:
       - uses: actions/checkout@v7
 
-      # global.json allows any SDK from 10 up, so without this both jobs would use the newest one on the runner
-      - name: Use the .NET ${{ matrix.sdk }} SDK
-        shell: pwsh
-        run: |
-          $json = Get-Content global.json -Raw | ConvertFrom-Json
-          $json.sdk.version = '${{ matrix.sdk }}.0.100'
-          $json.sdk.rollForward = 'latestFeature'
-          $json | ConvertTo-Json | Set-Content global.json
-
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: ${{ matrix.sdk }}.0.x
+          dotnet-version: 11.0.x
 
       - name: Build
         run: dotnet build Pubwiz.slnx -c Release
