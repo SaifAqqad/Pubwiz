@@ -54,12 +54,21 @@ public sealed class DotnetCli(IProcessRunner processRunner, string executablePat
     /// <summary>
     /// Runs <c>dotnet publish</c>, streaming every output line to <paramref name="onOutput"/>.
     /// </summary>
+    /// <remarks>
+    /// Runs without the MSBuild server, which the .NET 11 SDK uses by default: the server is a process of its own, so
+    /// cancelling would leave it finishing the task it's on (e.g. a push), and it would be given the secret properties.
+    /// The .NET 10 SDK doesn't use the server unless asked to. Loading projects does use it, since it's faster there.
+    /// </remarks>
     public Task<ProcessResult> PublishAsync(DotnetPublishOptions options, Action<ProcessOutputLine>? onOutput, CancellationToken cancellationToken = default)
     {
         var spec = new ProcessSpec(ExecutablePath, options.ToArguments())
         {
             WorkingDirectory = Path.GetDirectoryName(options.ProjectPath),
-            Environment = options.SecretProperties.ToDictionary(p => p.Key, string? (p) => p.Value)
+            Environment = new Dictionary<string, string?>(options.SecretProperties.ToDictionary(p => p.Key, string? (p) => p.Value))
+            {
+                ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "false",
+                ["MSBUILDUSESERVER"] = "0"
+            }
         };
 
         return processRunner.RunAsync(spec, onOutput, cancellationToken);

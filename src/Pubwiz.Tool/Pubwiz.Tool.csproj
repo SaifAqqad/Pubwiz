@@ -14,7 +14,6 @@
         <PackageId>Pubwiz</PackageId>
         <IsPackable>true</IsPackable>
         <PackAsTool>true</PackAsTool>
-        <RollForward>Major</RollForward>
         <PackageReadmeFile>README.md</PackageReadmeFile>
     </PropertyGroup>
 
