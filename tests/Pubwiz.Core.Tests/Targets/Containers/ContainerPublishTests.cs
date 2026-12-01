@@ -88,7 +88,7 @@ public sealed class ContainerPublishTests : IDisposable
 
     private async Task SkipWithoutPodmanAsync()
     {
-        if (!(await new ContainerCli(_processRunner).DetectAsync(TestContext.Current.CancellationToken)).Contains(ContainerTool.Podman))
+        if (!(await new ContainerCli(_processRunner).DetectAsync(includeNative: false, TestContext.Current.CancellationToken)).Contains(ContainerTool.Podman))
         {
             Assert.Skip("podman isn't running here.");
         }

@@ -184,4 +184,68 @@ public class ContainerProfileTests
         // GetFullPath adds the current drive on Windows ("/src" becomes "D:\src").
         Assert.Equal(Path.GetFullPath(expected), path);
     }
+
+    [Theory]
+    [InlineData("Docker", ContainerTool.Docker)]
+    [InlineData("podman", ContainerTool.Podman)]
+    [InlineData("Wslc", ContainerTool.Wslc)]
+    [InlineData("MacOSContainer", ContainerTool.MacOSContainer)]
+    [InlineData("", null)]
+    [InlineData("7", null)]
+    public void LocalTool_IsTheSdksLocalRegistry(string localRegistry, ContainerTool? expected)
+    {
+        Assert.Equal(expected, ContainerProfile.Read(Profile((ProfileProperties.LocalRegistry, localRegistry)), "app").LocalTool);
+    }
+
+    [Theory]
+    [InlineData("MacOSContainer", true)]
+    [InlineData("Wslc", true)]
+    [InlineData("Docker", false)]
+    [InlineData("", false)]
+    public void LocalImages_CheckTheOsToolBeforeBuilding(string localRegistry, bool checks)
+    {
+        var steps = LocalTarget(new SdkRunner("11.0.100")).CreateSteps(LocalRequest(localRegistry));
+
+        Assert.Equal(checks ? ["Check container tool", "Build and publish", "Done"] : ["Build and publish", "Done"], steps.Select(s => s.Name));
+    }
+
+    [Fact]
+    public async Task TheOsTool_NeedsTheNet11Sdk()
+    {
+        var request = LocalRequest(OperatingSystem.IsWindows() ? "Wslc" : "MacOSContainer");
+        var runner = new PublishRunner([LocalTarget(new SdkRunner("10.0.404"))]);
+        var job = runner.CreateJob(request);
+
+        await runner.RunAsync([job], 1, TestContext.Current.CancellationToken);
+
+        Assert.Equal("Check container tool", job.FailedStep?.Name);
+        Assert.Contains(OperatingSystem.IsLinux() ? "isn't available on this OS" : "needs the .NET 11 SDK or later; this project uses 10.0.404", job.Error);
+    }
+
+    [Fact]
+    public void Dockerfiles_CantBeBuiltWithTheOsTool()
+    {
+        var target = LocalTarget(new SdkRunner("11.0.100"));
+        var native = Profile((ProfileProperties.PubwizContainerBuilder, "Dockerfile"), (ProfileProperties.LocalRegistry, "MacOSContainer"));
+        var podman = Profile((ProfileProperties.PubwizContainerBuilder, "Dockerfile"), (ProfileProperties.LocalRegistry, "Podman"));
+
+        Assert.Contains("Apple container", target.GetSetupError(native));
+        Assert.Null(target.GetSetupError(podman));
+    }
+
+    private static ContainerTarget LocalTarget(IProcessRunner runner) =>
+        new(new DotnetCli(runner, "dotnet"), new ContainerCli(runner), new AzCli(runner), PublishTargetType.LocalContainer);
+
+    private static PublishRequest LocalRequest(string localRegistry) => new(
+        new ProjectInfo { Name = "Api", FilePath = Path.Combine(Path.GetTempPath(), "Api", "Api.csproj"), Kind = ProjectKind.Web },
+        Profile((ProfileProperties.LocalRegistry, localRegistry)));
+
+    /// <summary>Answers <c>dotnet --version</c>; every other command fails.</summary>
+    private sealed class SdkRunner(string version) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessSpec spec, Action<ProcessOutputLine>? onOutput = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(spec.Arguments is ["--version"] ? new ProcessResult(0, version + Environment.NewLine, string.Empty) : new ProcessResult(1, string.Empty, string.Empty));
+
+        public Task<int> RunInteractiveAsync(ProcessSpec spec, CancellationToken cancellationToken = default) => Task.FromResult(1);
+    }
 }

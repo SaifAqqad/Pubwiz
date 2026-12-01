@@ -100,7 +100,7 @@ public static class ProfileProperties
 
     // SDK container publishing (https://learn.microsoft.com/dotnet/core/containers/publish-configuration)
 
-    /// <summary>Where to push the image; empty means the local Docker/Podman.</summary>
+    /// <summary>Where to push the image; empty means the local container tool.</summary>
     public const string ContainerRegistry = nameof(ContainerRegistry);
 
     /// <summary>
@@ -138,7 +138,7 @@ public static class ProfileProperties
     /// <summary>Write the image to this .tar.gz file (or folder) instead of pushing it.</summary>
     public const string ContainerArchiveOutputPath = nameof(ContainerArchiveOutputPath);
 
-    /// <summary><c>Docker</c> or <c>Podman</c>, for local images.</summary>
+    /// <summary>The tool local images are loaded into: <c>Docker</c>, <c>Podman</c>, <c>Wslc</c> or <c>MacOSContainer</c>; empty lets the SDK choose.</summary>
     public const string LocalRegistry = nameof(LocalRegistry);
 
     // .NET MAUI (https://learn.microsoft.com/dotnet/maui/android/deployment/publish-cli)

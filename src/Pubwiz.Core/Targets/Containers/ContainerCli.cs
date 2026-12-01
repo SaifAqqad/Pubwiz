@@ -4,31 +4,24 @@ using Pubwiz.Core.Infrastructure.Processes;
 
 namespace Pubwiz.Core.Targets.Containers;
 
-/// <summary>The local container tools Pubwiz can drive.</summary>
-public enum ContainerTool
-{
-    Docker,
-    Podman
-}
-
 /// <summary>Thrown when a docker/podman command fails.</summary>
 public sealed class ContainerCliException(string message) : Exception(message);
 
 /// <summary>
-/// Wrapper around <c>docker</c> or <c>podman</c> (same commands) for the Dockerfile builder, logins, pushes and saves.
+/// Wrapper around <c>docker</c> or <c>podman</c> (same commands) for the Dockerfile builder, logins, pushes and saves,
+/// which also finds the OS's own container tools for the SDK.
 /// </summary>
 public sealed class ContainerCli(IProcessRunner processRunner)
 {
-    /// <summary>
-    /// The tools that are installed and whose daemon/service answers (<c>info</c> succeeds), Docker first.
-    /// </summary>
-    public async Task<IReadOnlyList<ContainerTool>> DetectAsync(CancellationToken cancellationToken = default)
+    /// <summary>The tools that are installed and whose daemon/service answers, Docker first.</summary>
+    /// <param name="includeNative">Look for the OS's own tool too (see <see cref="ContainerTools"/>).</param>
+    /// <param name="cancellationToken">Cancels the checks.</param>
+    public async Task<IReadOnlyList<ContainerTool>> DetectAsync(bool includeNative, CancellationToken cancellationToken = default)
     {
         var available = new List<ContainerTool>();
-        foreach (var tool in Enum.GetValues<ContainerTool>())
+        foreach (var tool in Enum.GetValues<ContainerTool>().Where(tool => tool.RunsHere && (includeNative || !tool.IsNative)))
         {
-            if (ExecutableLocator.FindInPath(CommandName(tool)) is { } path
-                && (await processRunner.RunAsync(new ProcessSpec(path, ["info"]), cancellationToken: cancellationToken)).Succeeded)
+            if (await IsRunningAsync(tool, cancellationToken))
             {
                 available.Add(tool);
             }
@@ -36,6 +29,11 @@ public sealed class ContainerCli(IProcessRunner processRunner)
 
         return available;
     }
+
+    /// <summary>Whether the tool is installed and its daemon/service answers.</summary>
+    public async Task<bool> IsRunningAsync(ContainerTool tool, CancellationToken cancellationToken = default) =>
+        FindExecutable(tool) is { } path
+        && (await processRunner.RunAsync(new ProcessSpec(path, tool.StatusArguments), cancellationToken: cancellationToken)).Succeeded;
 
     /// <summary><c>build -f Dockerfile -t image:tag ... context</c>, streaming the build output.</summary>
     public async Task BuildAsync(ContainerTool tool, string dockerfile, string context, IReadOnlyList<string> imageNames, Action<ProcessOutputLine> onOutput, CancellationToken cancellationToken)
@@ -63,16 +61,16 @@ public sealed class ContainerCli(IProcessRunner processRunner)
 
     private async Task RunAsync(ContainerTool tool, IReadOnlyList<string> arguments, string? stdin, Action<ProcessOutputLine>? onOutput, CancellationToken cancellationToken)
     {
-        var executable = ExecutableLocator.FindInPath(CommandName(tool))
-            ?? throw new PrerequisiteMissingException(CommandName(tool), $"Install {tool} or pick another container tool.");
+        var executable = FindExecutable(tool)
+            ?? throw new PrerequisiteMissingException(tool.CommandName, $"Install {tool} or pick another container tool.");
 
         var result = await processRunner.RunAsync(new ProcessSpec(executable, arguments) { StandardInput = stdin }, onOutput, cancellationToken);
         if (!result.Succeeded)
         {
             var lastError = result.Error.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
-            throw new ContainerCliException($"{CommandName(tool)} {arguments[0]} failed: {lastError ?? $"exit code {result.ExitCode}"}");
+            throw new ContainerCliException($"{tool.CommandName} {arguments[0]} failed: {lastError ?? $"exit code {result.ExitCode}"}");
         }
     }
 
-    public static string CommandName(ContainerTool tool) => tool == ContainerTool.Docker ? "docker" : "podman";
+    private static string? FindExecutable(ContainerTool tool) => ExecutableLocator.FindInPath(tool.CommandName);
 }

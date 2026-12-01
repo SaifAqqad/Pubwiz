@@ -1,3 +1,4 @@
+using Pubwiz.Core.Dotnet;
 using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Infrastructure.Processes;
 using Pubwiz.Core.Profiles;
@@ -67,6 +68,34 @@ internal sealed class RegistrySignInStep(AzCli az, ContainerCli containers, Cont
     }
 }
 
+/// <summary>
+/// Checks, before building, that the SDK can load the image into the OS's own container tool: the .NET 10 SDK would only
+/// fail with a stack trace at the end of the build.
+/// </summary>
+internal sealed class CheckNativeToolStep(DotnetCli dotnet, ContainerCli containers, ContainerTool tool) : PublishStep("Check container tool")
+{
+    public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
+    {
+        if (!tool.RunsHere)
+        {
+            throw new PublishStepException($"{tool.DisplayName} isn't available on this OS. Set LocalRegistry to Docker or Podman in the profile.");
+        }
+
+        var sdk = await dotnet.GetSdkVersionAsync(context.Request.Project.Directory, cancellationToken);
+        if (sdk is not null && sdk.Major < ContainerTools.NativeToolsSdkVersion)
+        {
+            throw new PublishStepException($"Loading images into {tool.DisplayName} needs the .NET {ContainerTools.NativeToolsSdkVersion} SDK or later; this project uses {sdk}. Install it, or set LocalRegistry to Docker or Podman in the profile.");
+        }
+
+        context.ReportDetail(tool.DisplayName);
+        if (!await containers.IsRunningAsync(tool, cancellationToken))
+        {
+            var hint = tool == ContainerTool.MacOSContainer ? "Start it with 'container system start'." : "Update WSL with 'wsl --update'.";
+            throw new PublishStepException($"{tool.DisplayName} isn't installed or isn't running. {hint}");
+        }
+    }
+}
+
 /// <summary>Builds the image from the project's Dockerfile (and loads it into the local docker/podman).</summary>
 internal sealed class DockerBuildStep(ContainerCli containers, ContainerTool tool, ContainerProfile container) : PublishStep("Build image (Dockerfile)")
 {
@@ -76,7 +105,7 @@ internal sealed class DockerBuildStep(ContainerCli containers, ContainerTool too
         var dockerfile = Path.GetFullPath(Path.Combine(projectFolder, container.Dockerfile));
         var buildContext = Path.GetFullPath(Path.Combine(projectFolder, container.DockerContext));
 
-        context.Log.Info($"{ContainerCli.CommandName(tool)} build -f {dockerfile} {string.Join(' ', container.ImageNames.Select(i => $"-t {i}"))} {buildContext}");
+        context.Log.Info($"{tool.CommandName} build -f {dockerfile} {string.Join(' ', container.ImageNames.Select(i => $"-t {i}"))} {buildContext}");
         try
         {
             await containers.BuildAsync(tool, dockerfile, buildContext, container.ImageNames, line => LogOutput(context, line), cancellationToken);

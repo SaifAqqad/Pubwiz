@@ -32,7 +32,7 @@ The folders follow a publish from start to finish.
    | `FileTransfer/` | FTP/FTPS and SFTP servers | the FTP and SFTP uploaders, SSH commands |
    | `WebDeploy/` | IIS, with `msdeploy.exe` (Windows) | the msdeploy wrapper, alternatives for other OSes |
    | `Azure/` | App Service, Function Apps, WebJobs, Static Web Apps | the `az` wrapper, `Kudu/` (deploy API client), `StaticWebApps/` (StaticSitesClient) |
-   | `Containers/` | local images, tarballs, registries, Azure container hosts | the docker/podman wrapper |
+   | `Containers/` | local images, tarballs, registries, Azure container hosts | the docker/podman wrapper, the OS's own container tools |
    | `Maui/` | Android and iOS packages | keystore and Apple signing helpers |
 
    `ServerLogins/` holds the logins saved per server (`dotnet pubwiz servers set`), which Web Deploy, FTP and SFTP
