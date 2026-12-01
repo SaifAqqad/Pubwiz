@@ -6,7 +6,7 @@
 
 ## Install
 
-Requires the .NET 10 SDK or later.
+Requires the .NET SDK 10 or 11 (or later).
 
 ```bash
 dotnet tool install --global Pubwiz

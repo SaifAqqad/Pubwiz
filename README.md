@@ -13,7 +13,7 @@
   <a href="https://www.nuget.org/packages/Pubwiz"><img src="https://img.shields.io/nuget/v/Pubwiz?style=flat-square&logo=nuget&label=nuget&color=8a6cff" alt="NuGet version"></a>
   <a href="https://www.nuget.org/packages/Pubwiz"><img src="https://img.shields.io/nuget/dt/Pubwiz?style=flat-square&color=8a6cff" alt="NuGet downloads"></a>
   <a href="https://github.com/SaifAqqad/Pubwiz/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/SaifAqqad/Pubwiz/build.yml?branch=main&style=flat-square&label=build" alt="Build status"></a>
-  <img src="https://img.shields.io/badge/.NET-10-512bd4?style=flat-square&logo=dotnet" alt=".NET 10">
+  <img src="https://img.shields.io/badge/.NET-10%20%7C%2011-512bd4?style=flat-square&logo=dotnet" alt=".NET 10 and 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Unlicense-blue?style=flat-square" alt="License: Unlicense"></a>
 </p>
 
@@ -45,7 +45,7 @@ It also:
 
 ## Install
 
-Pubwiz is a [.NET tool](https://learn.microsoft.com/dotnet/core/tools/global-tools). It needs the [.NET 10 SDK](https://dotnet.microsoft.com/download) or later.
+Pubwiz is a [.NET tool](https://learn.microsoft.com/dotnet/core/tools/global-tools). It needs the [.NET SDK](https://dotnet.microsoft.com/download) 10 or 11 (or later), and publishes projects of any framework that SDK can build.
 
 ```bash
 dotnet tool install -g Pubwiz
@@ -53,7 +53,7 @@ dotnet tool install -g Pubwiz
 
 Update it later with `dotnet tool update -g Pubwiz`.
 
-To try it without installing anything, run it once with `dnx` (part of the .NET 10 SDK):
+To try it without installing anything, run it once with `dnx` (part of the .NET SDK since version 10):
 
 ```bash
 dnx Pubwiz
@@ -279,7 +279,7 @@ dotnet pubwiz transform --configuration Release --print
 
 ## Contributing
 
-Issues and pull requests are welcome. To build and test:
+Issues and pull requests are welcome. The .NET 10 and .NET 11 SDKs both work. To build and test:
 
 ```bash
 dotnet build Pubwiz.slnx

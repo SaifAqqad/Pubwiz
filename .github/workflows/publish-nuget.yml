@@ -21,7 +21,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          global-json-file: global.json
+          dotnet-version: 11.0.x
 
       - name: Pack
         # Packs every packable project: the Pubwiz tool and the Pubwiz.WebDeploy library
