@@ -36,8 +36,10 @@ public sealed class MultiSelectState
     /// <param name="pageSize">How many rows fit on screen at once, for both sections together.</param>
     /// <param name="hasExitRow">Adds an "Exit" row after the items.</param>
     /// <param name="alwaysShowSelected">Keeps the selected section on screen while nothing is selected, so the list doesn't move.</param>
+    /// <param name="selected">Items that start selected; ones that can't be selected are left out.</param>
+    /// <param name="cursorItem">The item the list's cursor starts on, when it's listed; otherwise the first row.</param>
     public MultiSelectState(IReadOnlyList<string> searchTexts, IReadOnlyList<bool> selectable, int pageSize, bool hasExitRow = false,
-        bool alwaysShowSelected = false)
+        bool alwaysShowSelected = false, IEnumerable<int>? selected = null, int? cursorItem = null)
     {
         if (searchTexts.Count == 0)
         {
@@ -56,6 +58,9 @@ public sealed class MultiSelectState
         PageSize = Math.Max(pageSize, 1);
         HasExitRow = hasExitRow;
         AlwaysShowSelected = alwaysShowSelected;
+
+        _selected.UnionWith((selected ?? []).Where(i => _selectable[i]));
+        UpdateRows(keepListItem: cursorItem);
     }
 
     public int PageSize { get; }

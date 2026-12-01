@@ -127,9 +127,14 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
                     break;
 
                 case Choice.SaveAsPreset:
-                    presets.Save(batch.Selections, batch.PresetFilePath!, parallel: batch.Parallel, steps: batch.Steps, os: batch.Os,
-                        architecture: batch.Architecture);
-                    canSavePreset = false;
+                    // Once saved it's that preset's batch: a new order can be saved to it, and it isn't offered again after publishing.
+                    if (presets.Save(batch, batch.PresetFilePath!) is { } saved)
+                    {
+                        batch = batch with { Preset = saved };
+                        canSavePreset = false;
+                        orderChanged = false;
+                    }
+
                     console.WriteLine();
                     break;
 

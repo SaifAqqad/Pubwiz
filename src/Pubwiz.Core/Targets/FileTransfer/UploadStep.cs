@@ -1,3 +1,4 @@
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Publishing;
 
 namespace Pubwiz.Core.Targets.FileTransfer;
@@ -15,7 +16,28 @@ namespace Pubwiz.Core.Targets.FileTransfer;
 public sealed class UploadStep(string name, Func<PublishContext, CancellationToken, Task<IFileUploader>> createUploader, string remoteDirectory, UploadOptions options)
     : PublishStep(name)
 {
+    public override bool IsDeploy => true;
+
+    internal Retry Retry { get; init; } = Retry.Network;
+
+    /// <summary>
+    /// Uploads, again with a new connection when it's lost. Uploading the same files twice does no harm, so a retry
+    /// starts over.
+    /// </summary>
     public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Retry.RunAsync(() => UploadAsync(context, cancellationToken), ex => ex is UploadException { IsTransient: true },
+                retry => context.ReportRetry("The upload", retry), cancellationToken);
+        }
+        catch (UploadException ex)
+        {
+            throw new PublishStepException(ex.Message, ex);
+        }
+    }
+
+    private async Task UploadAsync(PublishContext context, CancellationToken cancellationToken)
     {
         var localDirectory = context.OutputDirectory ?? throw new InvalidOperationException("Nothing was published to upload.");
 

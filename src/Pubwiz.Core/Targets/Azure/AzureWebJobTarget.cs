@@ -81,6 +81,8 @@ public sealed class AzureWebJobTarget(DotnetCli dotnet, KuduClient kudu, KuduCre
     private sealed class UploadWebJobStep(KuduClient kudu, KuduCredentialsProvider credentialsProvider, Uri scmUrl, string name, bool triggered)
         : PublishStep("Deploy WebJob")
     {
+        public override bool IsDeploy => true;
+
         public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
         {
             var credentials = await credentialsProvider.GetAsync(context, cancellationToken);
@@ -88,7 +90,8 @@ public sealed class AzureWebJobTarget(DotnetCli dotnet, KuduClient kudu, KuduCre
             context.ReportDetail($"uploading {name} to {scmUrl.Host}");
             try
             {
-                await kudu.DeployWebJobAsync(scmUrl, name, triggered, context.PackagePath!, credentials, context.ReportProgress, cancellationToken);
+                await kudu.DeployWebJobAsync(scmUrl, name, triggered, context.PackagePath!, credentials, context.ReportProgress,
+                    retry => context.ReportRetry("The upload", retry), cancellationToken);
                 context.Log.Info($"{(triggered ? "Triggered" : "Continuous")} WebJob '{name}' deployed");
             }
             catch (KuduException ex)

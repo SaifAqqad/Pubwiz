@@ -50,26 +50,70 @@ public sealed class PublishRunner(IEnumerable<IPublishTarget> targets)
     /// the next step starts when they're all finished. Failures are recorded on each job instead of being thrown,
     /// and don't stop the later steps.
     /// </summary>
+    /// <param name="jobs">The jobs, in batch order.</param>
     /// <param name="maxParallelism">How many jobs of a step run at the same time at most (1 = one after another).</param>
-    public async Task RunAsync(IReadOnlyList<PublishJob> jobs, int maxParallelism, CancellationToken cancellationToken)
+    /// <param name="cancellationToken">Cancels the jobs.</param>
+    /// <param name="syncDeploys">
+    /// The jobs of a step wait for each other once they're built, and then deploy at the same moment (see
+    /// <see cref="DeployGate"/>). A waiting job makes room for the next build, so <paramref name="maxParallelism"/> limits the
+    /// builds and not the deploys. Jobs that run one after another don't wait.
+    /// </param>
+    public async Task RunAsync(IReadOnlyList<PublishJob> jobs, int maxParallelism, CancellationToken cancellationToken, bool syncDeploys = true)
     {
         if (jobs.Count == 0)
         {
             return;
         }
 
-        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, maxParallelism) };
+        maxParallelism = Math.Max(1, maxParallelism);
         var steps = jobs.GroupBy(j => j.Request.Order).OrderBy(step => step.Key).Select(step => step.ToList()).ToList();
         var isolateBuilds = BuildIsolation.IsNeeded(steps.Max(step => step.Count), maxParallelism);
 
         foreach (var step in steps)
         {
-            // The token isn't passed to ForEachAsync: cancelling must still let every job mark itself as cancelled.
-            await Parallel.ForEachAsync(step, options, async (job, _) => await RunJobAsync(job, isolateBuilds, cancellationToken));
+            var gate = syncDeploys && maxParallelism > 1 ? DeployGate.TryCreate(step) : null;
+            await RunStepJobsAsync(step, maxParallelism, gate, isolateBuilds, cancellationToken);
         }
     }
 
-    private static async Task RunJobAsync(PublishJob job, bool isolateBuild, CancellationToken cancellationToken)
+    /// <summary>Runs the jobs of one step of the batch, starting them in order.</summary>
+    private static async Task RunStepJobsAsync(IReadOnlyList<PublishJob> jobs, int maxParallelism, DeployGate? gate, bool isolateBuilds, CancellationToken cancellationToken)
+    {
+        using var slots = new SemaphoreSlim(maxParallelism);
+        await Task.WhenAll(jobs.Select(RunInSlotAsync));
+
+        async Task RunInSlotAsync(PublishJob job)
+        {
+            // The token isn't used for waiting: cancelling must still let every job mark itself as cancelled.
+            await slots.WaitAsync(CancellationToken.None);
+            var hasSlot = true;
+            try
+            {
+                job.DeployGate = gate?.Includes(job) == true ? gate : null;
+                await Task.Run(() => RunJobAsync(job, isolateBuilds, releaseSlot: ReleaseSlot, cancellationToken), CancellationToken.None);
+            }
+            finally
+            {
+                job.DeployGate?.Leave(job);
+                ReleaseSlot();
+            }
+
+            void ReleaseSlot()
+            {
+                if (hasSlot)
+                {
+                    hasSlot = false;
+                    slots.Release();
+                }
+            }
+        }
+    }
+
+    /// <param name="job">The job.</param>
+    /// <param name="isolateBuild">Build in the job's own folder (see <see cref="BuildIsolation"/>).</param>
+    /// <param name="releaseSlot">Lets the next job start while this one waits to deploy.</param>
+    /// <param name="cancellationToken">Cancels the job.</param>
+    private static async Task RunJobAsync(PublishJob job, bool isolateBuild, Action releaseSlot, CancellationToken cancellationToken)
     {
         job.StartedAt = DateTimeOffset.Now;
 
@@ -84,8 +128,14 @@ public sealed class PublishRunner(IEnumerable<IPublishTarget> targets)
         job.Log.Info($"Publishing {job.Request.Project.Name} with profile '{job.Request.Profile.Name}' ({job.Request.EffectiveConfiguration})");
 
         var context = new PublishContext(job) { BuildDirectory = isolateBuild ? BuildIsolation.GetBuildDirectory(job.Request) : null };
+        var deployStep = job.DeployGate is null ? null : job.Steps.First(step => step.IsDeploy);
         foreach (var step in job.Steps)
         {
+            if (step == deployStep)
+            {
+                await WaitToDeployAsync(job, step, releaseSlot, cancellationToken);
+            }
+
             if (cancellationToken.IsCancellationRequested)
             {
                 SkipRemaining(job);
@@ -102,6 +152,29 @@ public sealed class PublishRunner(IEnumerable<IPublishTarget> targets)
         }
 
         Finish(job, JobStatus.Succeeded);
+    }
+
+    /// <summary>Waits until the projects deployed at the same time are ready too. Returns when cancelled, without throwing.</summary>
+    private static async Task WaitToDeployAsync(PublishJob job, PublishStep step, Action releaseSlot, CancellationToken cancellationToken)
+    {
+        var gate = job.DeployGate!;
+        var opened = gate.ArriveAsync(job, cancellationToken);
+        releaseSlot();
+
+        if (!opened.IsCompleted)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            step.Status = StepStatus.Waiting;
+            job.Log.Info($"Ready to deploy. Waiting for {string.Join(", ", gate.NotReady)} to be built, so they're deployed at the same time");
+            await opened.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            step.Status = StepStatus.Pending;
+            job.Log.Info($"Waited {stopwatch.Elapsed.TotalSeconds:0}s");
+        }
+
+        if (!cancellationToken.IsCancellationRequested && gate.ReadyExcept(job) is { Count: > 0 } others)
+        {
+            job.Log.Info($"Deploying at the same time as {string.Join(", ", others)}");
+        }
     }
 
     /// <returns><c>true</c> when the step succeeded.</returns>

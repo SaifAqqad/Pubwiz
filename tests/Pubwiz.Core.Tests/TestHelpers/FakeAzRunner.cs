@@ -24,6 +24,22 @@ internal sealed class FakeAzRunner : IProcessRunner
         return this;
     }
 
+    /// <summary>Fails the next command that starts with <paramref name="command"/>.</summary>
+    public FakeAzRunner FailOnce(string command, string error)
+    {
+        _answers.Add((command, new ProcessResult(1, string.Empty, error), Once: true));
+        return this;
+    }
+
+    /// <summary>How long each command takes, to see which ones overlap.</summary>
+    public TimeSpan Duration { get; init; }
+
+    /// <summary>The most commands that ran at the same time.</summary>
+    public int MaxAtOnce { get; private set; }
+
+    private int _running;
+    private readonly Lock _lock = new();
+
     /// <summary>Answers the next command that starts with <paramref name="command"/>, e.g. one page of results.</summary>
     public FakeAzRunner AnswerOnce(string command, string output)
     {
@@ -33,7 +49,22 @@ internal sealed class FakeAzRunner : IProcessRunner
 
     public AzCli CreateAzCli() => new(this, "az");
 
-    public Task<ProcessResult> RunAsync(ProcessSpec spec, Action<ProcessOutputLine>? onOutput = null, CancellationToken cancellationToken = default)
+    public async Task<ProcessResult> RunAsync(ProcessSpec spec, Action<ProcessOutputLine>? onOutput = null, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            MaxAtOnce = Math.Max(MaxAtOnce, ++_running);
+        }
+
+        await Task.Delay(Duration, cancellationToken);
+        lock (_lock)
+        {
+            _running--;
+            return Answer(spec);
+        }
+    }
+
+    private ProcessResult Answer(ProcessSpec spec)
     {
         var command = string.Join(' ', spec.Arguments);
         Commands.Add(command);
@@ -42,7 +73,7 @@ internal sealed class FakeAzRunner : IProcessRunner
         var index = _answers.FindIndex(a => command.StartsWith(a.Command, StringComparison.Ordinal));
         if (index < 0)
         {
-            return Task.FromResult(new ProcessResult(1, string.Empty, $"no answer for 'az {command}'"));
+            return new ProcessResult(1, string.Empty, $"no answer for 'az {command}'");
         }
 
         var answer = _answers[index];
@@ -51,7 +82,7 @@ internal sealed class FakeAzRunner : IProcessRunner
             _answers.RemoveAt(index);
         }
 
-        return Task.FromResult(answer.Result);
+        return answer.Result;
     }
 
     public Task<int> RunInteractiveAsync(ProcessSpec spec, CancellationToken cancellationToken = default) => Task.FromResult(1);

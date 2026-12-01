@@ -79,12 +79,19 @@ internal static class DashboardLayout
             parts[0] += $", {failed} failed";
         }
 
-        var running = jobs.Where(j => j.Status == JobStatus.Running)
+        // Read once: a job can start deploying in between.
+        var built = jobs.Where(j => j.IsWaitingToDeploy).ToHashSet();
+        var running = jobs.Where(j => j.Status == JobStatus.Running && !built.Contains(j))
             .Select(j => j.Steps.FirstOrDefault(s => s.Status == StepStatus.Running) is { } step ? $"{j.Request.Project.Name} ({step.Name})" : j.Request.Project.Name)
             .ToList();
         if (running.Count > 0)
         {
             parts.Add($"running: {string.Join(", ", running)}");
+        }
+
+        if (built.Count > 0)
+        {
+            parts.Add($"built, waiting to deploy with the others: {string.Join(", ", jobs.Where(built.Contains).Select(j => j.Request.Project.Name))}");
         }
 
         var waiting = jobs.Count(j => j.Status == JobStatus.Queued);
@@ -114,6 +121,9 @@ internal static class DashboardLayout
             AddSection(lines, SummaryLines(jobs.Where(j => j.IsFinished), view));
         }
 
+        // Read once, so the job, the summary and the hint agree: a job can start deploying while this is drawn.
+        var waitingToDeploy = jobs.Where(j => j.IsWaitingToDeploy).ToList();
+
         int? shownStep = null;
         foreach (var job in jobs)
         {
@@ -125,7 +135,9 @@ internal static class DashboardLayout
                 afterHeading = true;
             }
 
-            if (job.Status == JobStatus.Running || detail == DashboardDetail.Full)
+            // Waiting to deploy: nothing happens in it, so it gets one line like the jobs that haven't started.
+            var isActive = job.Status == JobStatus.Running && !waitingToDeploy.Contains(job);
+            if (isActive || detail == DashboardDetail.Full)
             {
                 var jobLines = JobLines(job, view, currentStepOnly: detail == DashboardDetail.Minimal);
                 if (afterHeading)
@@ -145,11 +157,16 @@ internal static class DashboardLayout
 
         if (summarize)
         {
-            AddSection(lines, SummaryLines(jobs.Where(j => j.Status == JobStatus.Queued), view));
+            AddSection(lines, [.. WaitingToDeployLine(waitingToDeploy, view), .. SummaryLines(jobs.Where(j => j.Status == JobStatus.Queued), view)]);
         }
 
         if (view.Live)
         {
+            if (waitingToDeploy.Count > 0)
+            {
+                AddSection(lines, [$"[yellow]{Fit(WaitingHint, view.Width - 1, view).EscapeMarkup()}[/]"]);
+            }
+
             if (view.ShowLog)
             {
                 AddSection(lines, LogPanel(view));
@@ -160,6 +177,23 @@ internal static class DashboardLayout
         }
 
         return lines;
+    }
+
+    /// <summary>Shown while projects wait to deploy, so it's clear that nothing is stuck.</summary>
+    private const string WaitingHint = "Built projects wait to go live together (turn off with --no-sync-deploy)";
+
+    /// <summary>e.g. "… 2 built, waiting to deploy together: Api, Worker · for Web", or nothing.</summary>
+    private static IReadOnlyList<string> WaitingToDeployLine(IReadOnlyList<PublishJob> waiting, DashboardView view)
+    {
+        if (waiting.Count == 0)
+        {
+            return [];
+        }
+
+        var names = string.Join(", ", waiting.Select(j => j.Request.Project.Name));
+        var waitingFor = waiting.Select(j => j.WaitingFor).FirstOrDefault(w => w.Count > 0) is { } notReady ? $" · for {string.Join(", ", notReady)}" : string.Empty;
+        var label = $"{waiting.Count} built, waiting to deploy together: ";
+        return [$"{StatusIcons.Waiting} {Fit(label, view.Width - 3, view).EscapeMarkup()}[dim]{Fit(names + waitingFor, view.Width - label.Length - 3, view).EscapeMarkup()}[/]"];
     }
 
     /// <summary>The step that's publishing (the first with unfinished jobs), when the batch has several steps.</summary>
@@ -209,7 +243,7 @@ internal static class DashboardLayout
 
         foreach (var step in steps)
         {
-            lines.Add(StepLine(step, view));
+            lines.Add(StepLine(job, step, view));
             if (step.Status == StepStatus.Failed && step.Error is { } stepError)
             {
                 lines.Add(ErrorLine(stepError, view));
@@ -255,12 +289,17 @@ internal static class DashboardLayout
     private static string OneLine(PublishJob job, DashboardView view)
     {
         var header = Header(job, view);
+        var room = view.Width - Markup.Remove(header).Length - 3;
+        if (job.WaitingFor is { Count: > 0 } waitingFor)
+        {
+            return $"{header}  [yellow]{Fit($"ready, waiting for {string.Join(", ", waitingFor)}", room, view).EscapeMarkup()}[/]";
+        }
+
         if (job.Status != JobStatus.Failed || job.Error is null)
         {
             return header;
         }
 
-        var room = view.Width - Markup.Remove(header).Length - 3;
         return $"{header}  [red]{Fit(job.Error, room, view).EscapeMarkup()}[/]";
     }
 
@@ -298,11 +337,11 @@ internal static class DashboardLayout
         // has its name in colour, to match the log panel's title.
         var room = view.Width - job.Request.Project.Name.Length - elapsed.Length - 6;
         var nameStyle = view.ShowLog && view.Live && job == view.LogJob ? $"bold {Widgets.PrimaryColorMarkup}" : "bold";
-        return $"{StatusIcons.ForJob(job.Status, view.Live)} [{nameStyle}]{job.Request.Project.Name.EscapeMarkup()}[/] " +
+        return $"{StatusIcons.ForJob(job, view.Live)} [{nameStyle}]{job.Request.Project.Name.EscapeMarkup()}[/] " +
                $"[dim]{Fit(details, room, view).EscapeMarkup()}[/]  [dim]{elapsed}[/]";
     }
 
-    private static string StepLine(PublishStep step, DashboardView view)
+    private static string StepLine(PublishJob job, PublishStep step, DashboardView view)
     {
         var line = $"  {StatusIcons.ForStep(step.Status, view.Live)} {step.Name.EscapeMarkup()}";
 
@@ -313,10 +352,15 @@ internal static class DashboardLayout
             _ => string.Empty
         };
 
+        // Room left after the indent, icon, name, progress and spacing.
+        var room = view.Width - step.Name.Length - 12;
+        if (step.Status == StepStatus.Waiting && job.WaitingFor is { Count: > 0 } waitingFor)
+        {
+            line += $"  [yellow]{DisplayText.Truncate($"waiting for {string.Join(", ", waitingFor)} to be built", room).EscapeMarkup()}[/]";
+        }
+
         if (step.Status == StepStatus.Running && step.Detail is { } detail)
         {
-            // Room left after the indent, icon, name, progress and spacing.
-            var room = view.Width - step.Name.Length - 12;
             line += $"  [dim]{DisplayText.Truncate(detail, room).EscapeMarkup()}[/]";
         }
 

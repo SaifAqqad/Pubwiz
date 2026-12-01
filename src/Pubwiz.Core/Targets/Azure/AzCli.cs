@@ -1,6 +1,7 @@
 using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Infrastructure.Platform;
 using Pubwiz.Core.Infrastructure.Processes;
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace Pubwiz.Core.Targets.Azure;
@@ -8,11 +9,30 @@ namespace Pubwiz.Core.Targets.Azure;
 /// <summary>
 /// Thrown when an <c>az</c> command fails.
 /// </summary>
-public sealed class AzCliException(string message) : Exception(message);
+/// <param name="message">What went wrong, without az's traceback.</param>
+/// <param name="details">Everything az wrote to stderr, for the log.</param>
+public sealed class AzCliException(string message, string? details = null) : Exception(message)
+{
+    /// <summary>Everything az wrote to stderr (a traceback, when az itself failed).</summary>
+    public string Details { get; } = details ?? message;
+
+    /// <summary>az couldn't use its token cache because other az commands were using it.</summary>
+    public bool IsTokenCacheLocked => AzCliErrors.IsTokenCacheLocked(Details);
+
+    /// <summary>What to do about it, for when getting a token or password failed.</summary>
+    public string SignInHint => IsTokenCacheLocked
+        ? "Another program is using the Azure CLI's token cache: close other az commands (and IDEs signed in to Azure) and try again."
+        : "Run 'az login' and try again.";
+}
 
 /// <summary>
 /// Wrapper around the Azure CLI (<c>az</c>), used for signing in, finding resources and getting access tokens.
 /// </summary>
+/// <remarks>
+/// Every az command reads and locks the same token cache, and on Windows one can fail while another one is using it (see
+/// <see cref="AzCliErrors.IsTokenCacheLocked"/>). A batch runs az for several projects at the same moment, so short
+/// commands run one at a time, the access token is shared, and commands that fail for a passing reason run again.
+/// </remarks>
 public sealed class AzCli(IProcessRunner processRunner)
 {
     /// <summary>The user name that goes with an ACR access token.</summary>
@@ -21,12 +41,30 @@ public sealed class AzCli(IProcessRunner processRunner)
     /// <summary>The resource Kudu (SCM) access tokens are issued for.</summary>
     private const string ManagementResource = "https://management.azure.com/";
 
+    /// <summary>
+    /// How long an access token is reused: enough for the projects of a batch to share one. az gives out tokens that are
+    /// valid for at least 5 minutes more, so a reused one doesn't expire in between.
+    /// </summary>
+    private static readonly TimeSpan AccessTokenReuse = TimeSpan.FromMinutes(1);
+
     private Lazy<string?> _executablePath = new(() => ExecutableLocator.FindInPath("az"));
 
-    /// <summary>For tests: runs <paramref name="executablePath"/> instead of looking for az.</summary>
+    /// <summary>Held while a short az command runs, so there's only one at a time.</summary>
+    private readonly SemaphoreSlim _commandLock = new(1, 1);
+
+    /// <summary>Held while getting the access token, so the jobs that need it at the same time ask az once.</summary>
+    private readonly SemaphoreSlim _accessTokenLock = new(1, 1);
+
+    private (string Token, long Timestamp)? _accessToken;
+
+    /// <summary>The token cache is only locked for a moment, so the first retries come quickly.</summary>
+    private readonly Retry _retry = new(TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8));
+
+    /// <summary>For tests: runs <paramref name="executablePath"/> instead of looking for az, and retries without waiting.</summary>
     internal AzCli(IProcessRunner processRunner, string executablePath) : this(processRunner)
     {
         _executablePath = new Lazy<string?>(() => executablePath);
+        _retry = Retry.Immediate(count: 5);
     }
 
     public bool IsInstalled => _executablePath.Value is not null;
@@ -44,7 +82,7 @@ public sealed class AzCli(IProcessRunner processRunner)
     /// <returns>The active subscription, or <c>null</c> when nobody is signed in.</returns>
     public async Task<AzureSubscription?> GetCurrentAccountAsync(CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["account", "show", "-o", "json"], onOutput: null, cancellationToken);
+        var result = await RunAsync(["account", "show", "-o", "json"], cancellationToken);
         return result.Succeeded ? Deserialize<AzureSubscription>(result.Output) : null;
     }
 
@@ -68,6 +106,7 @@ public sealed class AzCli(IProcessRunner processRunner)
         }
 
         var exitCode = await processRunner.RunInteractiveAsync(CreateSpec(arguments), cancellationToken);
+        _accessToken = null;
         if (exitCode != 0)
         {
             throw new AzCliException($"az login failed with exit code {exitCode}");
@@ -76,14 +115,15 @@ public sealed class AzCli(IProcessRunner processRunner)
 
     public async Task<IReadOnlyList<AzureSubscription>> ListSubscriptionsAsync(CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["account", "list", "-o", "json"], onOutput: null, cancellationToken);
+        var result = await RunAsync(["account", "list", "-o", "json"], cancellationToken);
         EnsureSucceeded(result, "az account list");
         return Deserialize<List<AzureSubscription>>(result.Output) ?? [];
     }
 
     public async Task SetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["account", "set", "--subscription", subscriptionId], onOutput: null, cancellationToken);
+        var result = await RunAsync(["account", "set", "--subscription", subscriptionId], cancellationToken);
+        _accessToken = null; // another subscription can be in another tenant
         EnsureSucceeded(result, "az account set");
     }
 
@@ -96,8 +136,8 @@ public sealed class AzCli(IProcessRunner processRunner)
         const string query = "[].{name:name, resourceGroup:resourceGroup, kind:kind, defaultHostName:defaultHostName, state:state}";
         string[] subscription = subscriptionId is null ? [] : ["--subscription", subscriptionId];
 
-        var webApps = RunAsync(["webapp", "list", "--query", query, "-o", "json", .. subscription], onOutput: null, cancellationToken);
-        var functionApps = RunAsync(["functionapp", "list", "--query", query, "-o", "json", .. subscription], onOutput: null, cancellationToken);
+        var webApps = RunAsync(["webapp", "list", "--query", query, "-o", "json", .. subscription], cancellationToken);
+        var functionApps = RunAsync(["functionapp", "list", "--query", query, "-o", "json", .. subscription], cancellationToken);
         var results = await Task.WhenAll(webApps, functionApps);
 
         EnsureSucceeded(results[0], "az webapp list");
@@ -143,7 +183,7 @@ public sealed class AzCli(IProcessRunner processRunner)
                 await File.WriteAllTextAsync(bodyPath, JsonSerializer.Serialize(request), cancellationToken);
 
                 var result = await RunAsync(["rest", "--method", "post", "--url", ResourceGraphRequest.Url, "--body", $"@{bodyPath}", "-o", "json"],
-                    onOutput: null, cancellationToken);
+                    cancellationToken);
                 EnsureSucceeded(result, "az rest (Resource Graph)");
 
                 var page = Deserialize<ResourceGraphResponse<T>>(result.Output) ?? throw new AzCliException("Resource Graph returned no results.");
@@ -168,7 +208,7 @@ public sealed class AzCli(IProcessRunner processRunner)
     {
         const string query = "[].{name:name, defaultHostName:defaultHostName, state:state}";
         var result = await RunAsync(["webapp", "deployment", "slot", "list", "--resource-group", resourceGroup, "--name", appName, "--query", query, "-o", "json"],
-            onOutput: null, cancellationToken);
+            cancellationToken);
         EnsureSucceeded(result, "az webapp deployment slot list");
 
         // az lists a slot as "staging"; the resource's own name is "contoso/staging".
@@ -180,7 +220,7 @@ public sealed class AzCli(IProcessRunner processRunner)
 
     public async Task<IReadOnlyList<AzureContainerRegistry>> ListContainerRegistriesAsync(CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["acr", "list", "--query", "[].{name:name, resourceGroup:resourceGroup, loginServer:loginServer}", "-o", "json"], onOutput: null, cancellationToken);
+        var result = await RunAsync(["acr", "list", "--query", "[].{name:name, resourceGroup:resourceGroup, loginServer:loginServer}", "-o", "json"], cancellationToken);
         EnsureSucceeded(result, "az acr list");
         return (Deserialize<List<AzureContainerRegistry>>(result.Output) ?? []).OrderBy(r => r.LoginServer, StringComparer.OrdinalIgnoreCase).ToList();
     }
@@ -189,9 +229,9 @@ public sealed class AzCli(IProcessRunner processRunner)
     /// A registry token for pushing to an Azure Container Registry without docker
     /// (<c>az acr login --expose-token</c>). Use it with the user name <see cref="AcrTokenUserName"/>.
     /// </summary>
-    public async Task<string> GetAcrAccessTokenAsync(string registryName, CancellationToken cancellationToken = default)
+    public async Task<string> GetAcrAccessTokenAsync(string registryName, Action<RetryAttempt>? onRetry = null, CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["acr", "login", "--name", registryName, "--expose-token", "--query", "accessToken", "-o", "tsv"], onOutput: null, cancellationToken);
+        var result = await RunAsync(["acr", "login", "--name", registryName, "--expose-token", "--query", "accessToken", "-o", "tsv"], cancellationToken, onRetry);
         EnsureSucceeded(result, "az acr login");
         return result.Output.Trim();
     }
@@ -199,7 +239,7 @@ public sealed class AzCli(IProcessRunner processRunner)
     public async Task<IReadOnlyList<AzureContainerApp>> ListContainerAppsAsync(CancellationToken cancellationToken = default)
     {
         const string query = "[].{name:name, resourceGroup:resourceGroup, fqdn:properties.configuration.ingress.fqdn}";
-        var result = await RunAsync(["containerapp", "list", "--query", query, "-o", "json"], onOutput: null, cancellationToken);
+        var result = await RunAsync(["containerapp", "list", "--query", query, "-o", "json"], cancellationToken);
         EnsureSucceeded(result, "az containerapp list");
         return (Deserialize<List<AzureContainerApp>>(result.Output) ?? []).OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
@@ -207,13 +247,13 @@ public sealed class AzCli(IProcessRunner processRunner)
     public async Task<IReadOnlyList<AzureStaticWebApp>> ListStaticWebAppsAsync(CancellationToken cancellationToken = default)
     {
         const string query = "[].{name:name, resourceGroup:resourceGroup, defaultHostname:defaultHostname, sku:sku.name}";
-        var result = await RunAsync(["staticwebapp", "list", "--query", query, "-o", "json"], onOutput: null, cancellationToken);
+        var result = await RunAsync(["staticwebapp", "list", "--query", query, "-o", "json"], cancellationToken);
         EnsureSucceeded(result, "az staticwebapp list");
         return (Deserialize<List<AzureStaticWebApp>>(result.Output) ?? []).OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>A Static Web App's deployment token (what <c>swa deploy</c> gets the same way).</summary>
-    public async Task<string> GetStaticWebAppDeploymentTokenAsync(string resourceGroup, string name, string? subscriptionId, CancellationToken cancellationToken = default)
+    public async Task<string> GetStaticWebAppDeploymentTokenAsync(string resourceGroup, string name, string? subscriptionId, Action<RetryAttempt>? onRetry = null, CancellationToken cancellationToken = default)
     {
         List<string> arguments = ["staticwebapp", "secrets", "list", "--name", name, "--resource-group", resourceGroup, "--query", "properties.apiKey", "-o", "tsv"];
         if (subscriptionId is not null)
@@ -221,7 +261,7 @@ public sealed class AzCli(IProcessRunner processRunner)
             arguments.AddRange(["--subscription", subscriptionId]);
         }
 
-        var result = await RunAsync(arguments, onOutput: null, cancellationToken);
+        var result = await RunAsync(arguments, cancellationToken, onRetry);
         EnsureSucceeded(result, "az staticwebapp secrets list");
         return result.Output.Trim();
     }
@@ -229,8 +269,9 @@ public sealed class AzCli(IProcessRunner processRunner)
     /// <summary>Points an App Service (container) app, or one of its deployment slots, at a new image.</summary>
     /// <param name="app">The app, with its slot (<c>null</c> for production).</param>
     /// <param name="image">The image, e.g. <c>contoso.azurecr.io/api:latest</c>.</param>
+    /// <param name="onRetry">Called when az is run again because it failed for a passing reason.</param>
     /// <param name="cancellationToken">Cancels the az command.</param>
-    public async Task SetWebAppImageAsync(AzureAppReference app, string image, CancellationToken cancellationToken = default)
+    public async Task SetWebAppImageAsync(AzureAppReference app, string image, Action<RetryAttempt>? onRetry = null, CancellationToken cancellationToken = default)
     {
         List<string> arguments = ["webapp", "config", "container", "set", "--resource-group", app.ResourceGroup, "--name", app.Name, "--container-image-name", image];
         if (app.Slot is not null)
@@ -243,14 +284,14 @@ public sealed class AzCli(IProcessRunner processRunner)
             arguments.AddRange(["--subscription", app.SubscriptionId]);
         }
 
-        var result = await RunAsync(arguments, onOutput: null, cancellationToken);
+        var result = await RunDeployAsync(arguments, cancellationToken, onRetry);
         EnsureSucceeded(result, "az webapp config container set");
     }
 
     /// <summary>Creates a new revision of a Container App running <paramref name="image"/>.</summary>
-    public async Task UpdateContainerAppImageAsync(string resourceGroup, string appName, string image, CancellationToken cancellationToken = default)
+    public async Task UpdateContainerAppImageAsync(string resourceGroup, string appName, string image, Action<RetryAttempt>? onRetry = null, CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["containerapp", "update", "--resource-group", resourceGroup, "--name", appName, "--image", image, "-o", "none"], onOutput: null, cancellationToken);
+        var result = await RunDeployAsync(["containerapp", "update", "--resource-group", resourceGroup, "--name", appName, "--image", image, "-o", "none"], cancellationToken, onRetry);
         EnsureSucceeded(result, "az containerapp update");
     }
 
@@ -274,7 +315,7 @@ public sealed class AzCli(IProcessRunner processRunner)
             arguments.AddRange(["--subscription", app.SubscriptionId]);
         }
 
-        var result = await RunAsync(arguments, onOutput: null, cancellationToken);
+        var result = await RunAsync(arguments, cancellationToken);
         EnsureSucceeded(result, "az webapp deployment list-publishing-profiles");
         return Deserialize<List<AzurePublishingProfile>>(result.Output) ?? [];
     }
@@ -298,21 +339,83 @@ public sealed class AzCli(IProcessRunner processRunner)
             arguments.AddRange(["--subscription", app.SubscriptionId]);
         }
 
-        var result = await RunAsync(arguments, onOutput: null, cancellationToken);
+        var result = await RunAsync(arguments, cancellationToken);
         EnsureSucceeded(result, "az resource show");
         return !string.Equals(result.Output.Trim(), "false", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>An Entra ID access token for Azure Resource Manager, which Kudu also accepts.</summary>
-    public async Task<string> GetAccessTokenAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// An Entra ID access token for Azure Resource Manager, which Kudu also accepts. Jobs that need one at about the
+    /// same time share it.
+    /// </summary>
+    /// <param name="onRetry">Called when az is run again because it failed for a passing reason.</param>
+    /// <param name="cancellationToken">Cancels the az command.</param>
+    public async Task<string> GetAccessTokenAsync(Action<RetryAttempt>? onRetry = null, CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(["account", "get-access-token", "--resource", ManagementResource, "--query", "accessToken", "-o", "tsv"], onOutput: null, cancellationToken);
-        EnsureSucceeded(result, "az account get-access-token");
-        return result.Output.Trim();
+        await _accessTokenLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_accessToken is { } shared && Stopwatch.GetElapsedTime(shared.Timestamp) < AccessTokenReuse)
+            {
+                return shared.Token;
+            }
+
+            var result = await RunAsync(["account", "get-access-token", "--resource", ManagementResource, "--query", "accessToken", "-o", "tsv"], cancellationToken, onRetry);
+            EnsureSucceeded(result, "az account get-access-token");
+
+            var token = result.Output.Trim();
+            _accessToken = (token, Stopwatch.GetTimestamp());
+            return token;
+        }
+        finally
+        {
+            _accessTokenLock.Release();
+        }
     }
 
-    private Task<ProcessResult> RunAsync(IReadOnlyList<string> arguments, Action<ProcessOutputLine>? onOutput, CancellationToken cancellationToken) =>
-        processRunner.RunAsync(CreateSpec(arguments), onOutput, cancellationToken);
+    /// <summary>Runs a short az command when no other one is running, again when it fails for a passing reason.</summary>
+    private Task<ProcessResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken, Action<RetryAttempt>? onRetry = null) =>
+        RunWithRetriesAsync(async spec =>
+        {
+            // Waiting to retry doesn't hold the lock, so other commands go ahead.
+            await _commandLock.WaitAsync(cancellationToken);
+            try
+            {
+                return await processRunner.RunAsync(spec, onOutput: null, cancellationToken);
+            }
+            finally
+            {
+                _commandLock.Release();
+            }
+        }, arguments, onRetry, cancellationToken);
+
+    /// <summary>
+    /// Runs an az command that deploys something, which can take minutes: it doesn't wait for other commands (or make
+    /// them wait), so a batch's apps are updated at the same time.
+    /// </summary>
+    private Task<ProcessResult> RunDeployAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken, Action<RetryAttempt>? onRetry) =>
+        RunWithRetriesAsync(spec => processRunner.RunAsync(spec, onOutput: null, cancellationToken), arguments, onRetry, cancellationToken);
+
+    /// <returns>The result of the last attempt, which may be a failure.</returns>
+    private async Task<ProcessResult> RunWithRetriesAsync(Func<ProcessSpec, Task<ProcessResult>> run, IReadOnlyList<string> arguments,
+        Action<RetryAttempt>? onRetry, CancellationToken cancellationToken)
+    {
+        var spec = CreateSpec(arguments);
+        ProcessResult? last = null;
+        try
+        {
+            return await _retry.RunAsync(async () =>
+            {
+                last = await run(spec);
+                return last.Succeeded || !AzCliErrors.IsTransient(last.Error) ? last : throw CreateException(last, "az");
+            }, ex => ex is AzCliException, onRetry, cancellationToken);
+        }
+        catch (AzCliException) when (last is not null)
+        {
+            // Out of retries: the caller decides what a failure means.
+            return last;
+        }
+    }
 
     private ProcessSpec CreateSpec(IReadOnlyList<string> arguments)
     {
@@ -325,14 +428,20 @@ public sealed class AzCli(IProcessRunner processRunner)
         };
     }
 
-
     private static void EnsureSucceeded(ProcessResult result, string command)
     {
         if (!result.Succeeded)
         {
-            var error = result.Error.Trim();
-            throw new AzCliException(error.Length > 0 ? error : $"{command} failed with exit code {result.ExitCode}");
+            throw CreateException(result, command);
         }
+    }
+
+    private static AzCliException CreateException(ProcessResult result, string command)
+    {
+        var error = result.Error.Trim();
+        return error.Length > 0
+            ? new AzCliException(AzCliErrors.Summarize(error), error)
+            : new AzCliException($"{command} failed with exit code {result.ExitCode}");
     }
 
     internal static T? Deserialize<T>(string json) => JsonSerializer.Deserialize<T>(json);

@@ -31,4 +31,8 @@ public interface IFileUploader : IAsyncDisposable
 }
 
 /// <summary>Thrown when an upload fails (connection refused, login failed, permission denied, ...).</summary>
-public sealed class UploadException(string message, Exception? innerException = null) : Exception(message, innerException);
+public sealed class UploadException(string message, Exception? innerException = null) : Exception(message, innerException)
+{
+    /// <summary>The connection failed or was lost, so uploading again can work (a rejected login or file isn't).</summary>
+    public bool IsTransient { get; init; }
+}

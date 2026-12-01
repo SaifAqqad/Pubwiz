@@ -38,6 +38,8 @@ public sealed class AzureAppServiceTarget(DotnetCli dotnet, KuduClient kudu, Kud
     /// <summary>Uploads the package and waits until Kudu has deployed it.</summary>
     private sealed class ZipDeployStep(KuduClient kudu, KuduCredentialsProvider credentialsProvider, Uri scmUrl) : PublishStep("Deploy to App Service")
     {
+        public override bool IsDeploy => true;
+
         public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
         {
             var credentials = await credentialsProvider.GetAsync(context, cancellationToken);
@@ -52,6 +54,7 @@ public sealed class AzureAppServiceTarget(DotnetCli dotnet, KuduClient kudu, Kud
                         context.ReportDetail(status.Status.ToString().ToLowerInvariant());
                         context.Log.Info($"Deployment {status.Id}: {status.Status} {status.StatusText}".TrimEnd());
                     },
+                    onRetry: retry => context.ReportRetry("The upload", retry),
                     cancellationToken);
 
                 context.Log.Info($"Deployment {deployment.Id} succeeded");

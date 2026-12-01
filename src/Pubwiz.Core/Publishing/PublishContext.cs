@@ -1,3 +1,4 @@
+using Pubwiz.Core.Infrastructure;
 
 namespace Pubwiz.Core.Publishing;
 
@@ -64,6 +65,15 @@ public sealed class PublishContext(PublishJob job)
         {
             step.Detail = detail;
         }
+    }
+
+    /// <summary>Says in the log and the live status line that something failed and is tried again.</summary>
+    /// <param name="what">What failed, e.g. "az" or "the upload".</param>
+    /// <param name="retry">The retry that's about to happen.</param>
+    public void ReportRetry(string what, RetryAttempt retry)
+    {
+        Log.Write(LogSource.Error, $"{what} failed, retry {retry.Number} of {retry.Count} in {retry.Delay.TotalSeconds:0.0}s: {retry.Error.Message}");
+        ReportDetail($"{what} failed, retrying ({retry.Number}/{retry.Count})...");
     }
 
     /// <summary>Updates the running step's progress (0 to 1).</summary>

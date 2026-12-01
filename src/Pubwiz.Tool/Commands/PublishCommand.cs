@@ -87,8 +87,12 @@ public sealed class PublishCommand(
         public int LogLines { get; init; }
 
         [CommandOption("--parallel")]
-        [Description("The most projects to publish at the same time (default: all the projects of a step, or the preset's). 4 is recommended")]
+        [Description("The most projects to build at the same time (default: all the projects of a step, or the preset's). 4 is recommended. 1 publishes them one after another")]
         public int? Parallel { get; init; }
+
+        [CommandOption("--no-sync-deploy")]
+        [Description("Deploy each project as soon as it's built. By default, projects published at the same time wait for each other and deploy together")]
+        public bool NoSyncDeploy { get; init; }
 
         [CommandOption("--no-app-offline")]
         [Description("Keep IIS apps running while publishing, instead of taking them offline with app_offline.htm (Web Deploy, FTP, SFTP)")]
@@ -182,7 +186,9 @@ public sealed class PublishCommand(
         WriteRequestedExports(jobs, settings);
         if (interactive && !settings.Yes)
         {
-            results.ShowMenu(jobs);
+            // With the configuration from -c, so a preset saved now publishes the same again.
+            var published = batch with { Configuration = settings.Configuration ?? batch.Configuration };
+            results.ShowMenu(jobs, published, batch.PresetFilePath ?? PresetPage.GetPresetFilePath(GetStartDirectory(settings)));
         }
 
         return GetExitCode(jobs);
@@ -307,7 +313,7 @@ public sealed class PublishCommand(
         using var cancellation = new CancellationTokenSource();
         using (CtrlC.CancelInstead(cancellation))
         {
-            var run = runner.RunAsync(jobs, parallel, cancellation.Token);
+            var run = runner.RunAsync(jobs, parallel, cancellation.Token, syncDeploys: !settings.NoSyncDeploy);
             await dashboard.ShowAsync(jobs, run, new DashboardOptions(settings.ShowLog, settings.LogLines));
         }
     }

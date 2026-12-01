@@ -1,3 +1,4 @@
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Publishing.Steps;
 using System.Net;
 using System.Net.Http.Headers;
@@ -8,7 +9,11 @@ namespace Pubwiz.Core.Targets.Azure.Kudu;
 /// <summary>
 /// Thrown when Kudu rejects a deployment.
 /// </summary>
-public sealed class KuduException(string message) : Exception(message);
+public sealed class KuduException(string message, Exception? innerException = null) : Exception(message, innerException)
+{
+    /// <summary>Kudu was busy, restarting or couldn't be reached, so trying again can work.</summary>
+    public bool IsTransient { get; init; }
+}
 
 /// <summary>
 /// Deploys zip packages to Azure App Service through its Kudu (SCM) site.
@@ -22,6 +27,9 @@ public sealed class KuduClient(HttpClient httpClient)
     /// <summary>How long to wait for a deployment to finish after the upload.</summary>
     public TimeSpan MaxWait { get; init; } = TimeSpan.FromMinutes(15);
 
+    /// <summary>How uploads are retried when Kudu is busy, restarting or can't be reached.</summary>
+    internal Retry Retry { get; init; } = Retry.Network;
+
     /// <summary>
     /// Uploads a zip to <c>/api/publish?type=zip</c> (the "one deploy" API) and waits for the deployment to finish.
     /// </summary>
@@ -30,6 +38,7 @@ public sealed class KuduClient(HttpClient httpClient)
     /// <param name="credentials">Basic or Bearer credentials.</param>
     /// <param name="onUploadProgress">Upload progress (0 to 1).</param>
     /// <param name="onStatus">Called whenever the deployment status changes.</param>
+    /// <param name="onRetry">Called when the upload failed for a passing reason and is sent again.</param>
     /// <param name="cancellationToken">Cancels the upload or the wait.</param>
     /// <exception cref="KuduException">The upload was rejected or the deployment failed.</exception>
     public async Task<KuduDeployment> PublishZipAsync(
@@ -38,18 +47,20 @@ public sealed class KuduClient(HttpClient httpClient)
         KuduCredentials credentials,
         Action<double> onUploadProgress,
         Action<KuduDeployment> onStatus,
+        Action<RetryAttempt>? onRetry,
         CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(scmUrl, "api/publish?type=zip"));
-        request.Headers.Authorization = credentials.ToHeader();
-        request.Content = new ProgressStreamContent(File.OpenRead(zipPath), onUploadProgress);
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-
-        using var response = await httpClient.SendAsync(request, cancellationToken);
-        await EnsureAcceptedAsync(response, cancellationToken);
+        var location = await UploadAsync(() =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(scmUrl, "api/publish?type=zip"));
+            request.Headers.Authorization = credentials.ToHeader();
+            request.Content = new ProgressStreamContent(File.OpenRead(zipPath), onUploadProgress);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+            return request;
+        }, onRetry, cancellationToken);
 
         // 202 Accepted: the deployment runs in the background and its status lives at the Location URL.
-        if (response.Headers.Location is not { } statusUrl)
+        if (location is not { } statusUrl)
         {
             return new KuduDeployment { Status = KuduDeploymentStatus.Success };
         }
@@ -69,18 +80,42 @@ public sealed class KuduClient(HttpClient httpClient)
         string zipPath,
         KuduCredentials credentials,
         Action<double> onUploadProgress,
+        Action<RetryAttempt>? onRetry,
         CancellationToken cancellationToken)
     {
         var path = $"api/{(triggered ? "triggeredwebjobs" : "continuouswebjobs")}/{Uri.EscapeDataString(name)}";
-        using var request = new HttpRequestMessage(HttpMethod.Put, new Uri(scmUrl, path));
-        request.Headers.Authorization = credentials.ToHeader();
-        request.Content = new ProgressStreamContent(File.OpenRead(zipPath), onUploadProgress);
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        request.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = $"{name}.zip" };
-
-        using var response = await httpClient.SendAsync(request, cancellationToken);
-        await EnsureAcceptedAsync(response, cancellationToken);
+        await UploadAsync(() =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Put, new Uri(scmUrl, path));
+            request.Headers.Authorization = credentials.ToHeader();
+            request.Content = new ProgressStreamContent(File.OpenRead(zipPath), onUploadProgress);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+            request.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = $"{name}.zip" };
+            return request;
+        }, onRetry, cancellationToken);
     }
+
+    /// <summary>
+    /// Sends an upload, again when it fails for a passing reason. Sending the same package twice does no harm: the
+    /// second one replaces the first.
+    /// </summary>
+    /// <param name="createRequest">Creates the request, with the package opened again for each attempt.</param>
+    /// <returns>The response's Location, if any.</returns>
+    private Task<Uri?> UploadAsync(Func<HttpRequestMessage> createRequest, Action<RetryAttempt>? onRetry, CancellationToken cancellationToken) =>
+        Retry.RunAsync(async () =>
+        {
+            using var request = createRequest();
+            try
+            {
+                using var response = await httpClient.SendAsync(request, cancellationToken);
+                await EnsureAcceptedAsync(response, cancellationToken);
+                return response.Headers.Location;
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new KuduException($"Could not upload to {request.RequestUri!.Host}: {ex.InnerException?.Message ?? ex.Message}", ex) { IsTransient = true };
+            }
+        }, ex => ex is KuduException { IsTransient: true }, onRetry, cancellationToken);
 
     private async Task<KuduDeployment> WaitForDeploymentAsync(Uri statusUrl, KuduCredentials credentials, Action<KuduDeployment> onStatus, CancellationToken cancellationToken)
     {
@@ -99,9 +134,14 @@ public sealed class KuduClient(HttpClient httpClient)
                 using var response = await httpClient.SendAsync(request, timeout.Token);
                 deployment = response.IsSuccessStatusCode ? await response.Content.ReadFromJsonAsync<KuduDeployment>(timeout.Token) : null;
             }
+            catch (Exception ex) when (ex is HttpRequestException or IOException)
+            {
+                // The deployment goes on without us; the next check asks again.
+                deployment = null;
+            }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new KuduException($"The deployment didn't finish within {MaxWait.TotalMinutes:0} minutes. Check its status in the Azure portal.");
+                throw NotFinished();
             }
 
             if (deployment is not null && deployment.Status != lastStatus)
@@ -117,8 +157,17 @@ public sealed class KuduClient(HttpClient httpClient)
                     : throw new KuduException($"Deployment {deployment.Status}: {deployment.StatusText ?? deployment.Message ?? "no details"}");
             }
 
-            await Task.Delay(PollInterval, timeout.Token);
+            try
+            {
+                await Task.Delay(PollInterval, timeout.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw NotFinished();
+            }
         }
+
+        KuduException NotFinished() => new($"The deployment didn't finish within {MaxWait.TotalMinutes:0} minutes. Check its status in the Azure portal.");
     }
 
     private static async Task EnsureAcceptedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -133,6 +182,13 @@ public sealed class KuduClient(HttpClient httpClient)
             ? " Check the credentials; basic (publishing) authentication may be disabled for this app, in which case sign in with az instead."
             : string.Empty;
 
-        throw new KuduException($"Kudu returned {(int)response.StatusCode} {response.ReasonPhrase}.{hint} {body}".Trim());
+        throw new KuduException($"Kudu returned {(int)response.StatusCode} {response.ReasonPhrase}.{hint} {body}".Trim()) { IsTransient = IsTransient(response.StatusCode) };
     }
+
+    /// <summary>
+    /// Kudu is busy with another deployment (409), throttling, or its site is restarting. A gateway timeout (504) isn't
+    /// one of them: the deployment is most likely still running.
+    /// </summary>
+    private static bool IsTransient(HttpStatusCode status) => status is HttpStatusCode.RequestTimeout or HttpStatusCode.Conflict
+        or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable;
 }

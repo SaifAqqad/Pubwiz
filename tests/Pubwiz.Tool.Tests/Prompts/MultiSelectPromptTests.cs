@@ -48,6 +48,32 @@ public class MultiSelectPromptTests
         Assert.Equal(["Api", "Web"], result!.Selected);
     }
 
+    [Fact]
+    public async Task InitiallySelectedItems_AreKeptAndCanBeAddedTo()
+    {
+        var console = CreateConsole();
+        console.Input.PushKey(ConsoleKey.Spacebar); // Worker: the first one that isn't selected yet
+        console.Input.PushKey(ConsoleKey.Enter);
+        var prompt = new MultiSelectPrompt<string>("Pick projects", Projects, name => [name]) { IsInitiallySelected = name => name != "Worker" };
+
+        var result = await prompt.ShowAsync(console, TestContext.Current.CancellationToken);
+
+        Assert.Equal(Projects, result!.Selected);
+        Assert.Contains("Selected (2)", console.Output);
+    }
+
+    [Fact]
+    public async Task InitialCursor_StartsOnTheItem()
+    {
+        var console = CreateConsole();
+        console.Input.PushKey(ConsoleKey.Enter);
+        var prompt = new MultiSelectPrompt<string>("Pick projects", Projects, name => [name]) { IsInitialCursor = name => name == "Web" };
+
+        var result = await prompt.ShowAsync(console, TestContext.Current.CancellationToken);
+
+        Assert.Equal("Web", result!.Highlighted);
+    }
+
     private static MultiSelectPrompt<string> CreatePromptWithAction() =>
         new("Pick projects", ["↻ Repeat last publish", .. Projects], name => [name, "detail"]) { IsAction = name => name.StartsWith('↻') };
 

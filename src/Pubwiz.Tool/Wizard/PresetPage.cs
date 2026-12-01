@@ -153,15 +153,26 @@ public sealed class PresetPage(IAnsiConsole console, PresetResolver resolver)
                ?? Path.Combine(workspace.SolutionPath is null ? startDirectory : Path.GetDirectoryName(workspace.SolutionPath)!, PresetFile.FileName);
     }
 
+    /// <summary>Where to save when there's no workspace: an existing <c>pubwiz.json</c>, otherwise a new one in <paramref name="startDirectory"/>.</summary>
+    public static string GetPresetFilePath(string startDirectory) =>
+        PresetFile.Find(startDirectory) ?? Path.Combine(startDirectory, PresetFile.FileName);
+
+    /// <summary>Asks for a name and saves the batch (projects, profiles, order and options) as a preset.</summary>
+    /// <returns>The saved preset, or <c>null</c> when the user didn't replace an existing one.</returns>
+    public PresetSource? Save(PublishBatch batch, string filePath) => Save(batch.Selections, filePath,
+        suggestedName: batch.Selections is [var only] ? only.Profile.Name : null, batch.Configuration, batch.Parallel, batch.Steps, batch.Os, batch.Architecture);
+
     /// <summary>Asks for a name and saves the selection as a preset.</summary>
     /// <param name="selections">The projects and profiles to save.</param>
     /// <param name="filePath">From <see cref="GetPresetFilePath"/>.</param>
     /// <param name="suggestedName">The default name, if any.</param>
+    /// <param name="configuration">The configuration that overrides the profiles', if any.</param>
     /// <param name="parallel">The most projects to publish at the same time in a step; not saved when there's no limit.</param>
     /// <param name="steps">The step of each selection; saved as each project's order. Without it, the projects run one after another.</param>
     /// <param name="os">The OS chosen to build for; not saved when it's this machine's.</param>
     /// <param name="architecture">The architecture chosen to build for; not saved when it's each target's default.</param>
-    public void Save(IReadOnlyList<PublishSelection> selections, string filePath, string? suggestedName = null, int? parallel = null,
+    /// <returns>The saved preset, or <c>null</c> when the user didn't replace an existing one.</returns>
+    public PresetSource? Save(IReadOnlyList<PublishSelection> selections, string filePath, string? suggestedName = null, string? configuration = null, int? parallel = null,
         IReadOnlyList<int>? steps = null, PublishOs? os = null, string? architecture = null)
     {
         var file = PresetFile.LoadOrCreate(filePath);
@@ -169,17 +180,18 @@ public sealed class PresetPage(IAnsiConsole console, PresetResolver resolver)
 
         if (file.Presets.ContainsKey(name) && !console.AskYesNo($"Replace the existing preset '{name}'?", defaultValue: false))
         {
-            return;
+            return null;
         }
 
         var baseDirectory = Path.GetDirectoryName(filePath)!;
         var projects = selections.Select((s, i) => PresetResolver.CreateEntry(s.Project, s.Profile, baseDirectory, steps?[i])).ToList();
-        file.Presets[name] = new PublishPreset(projects, Parallel: parallel, Os: os is { } chosen ? PublishPlatform.ToIdentifier(chosen) : null,
+        file.Presets[name] = new PublishPreset(projects, configuration, parallel, Os: os is { } chosen ? PublishPlatform.ToIdentifier(chosen) : null,
             Arch: architecture);
         file.Save(filePath);
 
         console.MarkupLine($"{Widgets.SuccessCheckMarkup} Saved preset [{Widgets.PrimaryColorMarkup}]{name.EscapeMarkup()}[/] in {DisplayText.Link(filePath)}");
         console.MarkupLine($"[dim]Run it with: {ToolInfo.CommandName} --preset {name.EscapeMarkup()}[/]");
+        return new PresetSource(name, filePath);
     }
 
     /// <summary>Saves the batch's order to the preset it came from, keeping the preset's other settings.</summary>

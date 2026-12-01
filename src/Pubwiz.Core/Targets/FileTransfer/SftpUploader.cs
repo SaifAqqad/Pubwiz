@@ -20,6 +20,11 @@ public sealed record SftpConnection(string Host, int Port, string UserName, stri
 
         return new ConnectionInfo(Host, Port, UserName, method);
     }
+
+    /// <summary>A lost, refused or timed out connection, as opposed to a rejected login or file.</summary>
+    internal static bool IsTransient(Exception exception) =>
+        exception is SshConnectionException or SshOperationTimeoutException or System.Net.Sockets.SocketException
+        || (exception is IOException and not (FileNotFoundException or DirectoryNotFoundException));
 }
 
 /// <summary>
@@ -41,7 +46,7 @@ public sealed class SftpUploader(SftpConnection connection) : IFileUploader
         }
         catch (Exception ex) when (ex is SshException or System.Net.Sockets.SocketException or IOException)
         {
-            throw new UploadException($"Could not connect to sftp://{connection.Host}:{connection.Port}: {ex.Message}", ex);
+            throw new UploadException($"Could not connect to sftp://{connection.Host}:{connection.Port}: {ex.Message}", ex) { IsTransient = SftpConnection.IsTransient(ex) };
         }
     }
 
@@ -84,9 +89,9 @@ public sealed class SftpUploader(SftpConnection connection) : IFileUploader
                 _client.DeleteFile(prefix + AppOffline.FileName);
             }
         }
-        catch (Exception ex) when (ex is SshException or SftpPermissionDeniedException or SftpPathNotFoundException)
+        catch (Exception ex) when (ex is SshException or SftpPermissionDeniedException or SftpPathNotFoundException or System.Net.Sockets.SocketException)
         {
-            throw new UploadException($"SFTP upload failed: {ex.Message}", ex);
+            throw new UploadException($"SFTP upload failed: {ex.Message}", ex) { IsTransient = SftpConnection.IsTransient(ex) };
         }
     }
 

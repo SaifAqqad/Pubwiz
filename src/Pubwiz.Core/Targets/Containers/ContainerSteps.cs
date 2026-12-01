@@ -1,3 +1,4 @@
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Infrastructure.Processes;
 using Pubwiz.Core.Profiles;
 using Pubwiz.Core.Publishing;
@@ -55,12 +56,13 @@ internal sealed class RegistrySignInStep(AzCli az, ContainerCli containers, Cont
         context.ReportDetail($"az acr login --name {container.AzureRegistryName}");
         try
         {
-            var token = await az.GetAcrAccessTokenAsync(container.AzureRegistryName!, cancellationToken);
+            var token = await az.GetAcrAccessTokenAsync(container.AzureRegistryName!, retry => context.ReportRetry("az", retry), cancellationToken);
             return (AzCli.AcrTokenUserName, token);
         }
         catch (AzCliException ex)
         {
-            throw new PublishStepException($"Could not get a token for {container.Registry} from az ({ex.Message}). Run 'az login' and try again.");
+            context.Log.Write(LogSource.Error, ex.Details);
+            throw new PublishStepException($"Could not get a token for {container.Registry} from az ({ex.Message}). {ex.SignInHint}", ex);
         }
     }
 }
@@ -99,8 +101,11 @@ internal sealed class DockerBuildStep(ContainerCli containers, ContainerTool too
 }
 
 /// <summary>Pushes every tag of a Dockerfile-built image.</summary>
+/// <remarks>When an Azure app runs the image, updating that app is the deploy and the push only gets ready for it.</remarks>
 internal sealed class DockerPushStep(ContainerCli containers, ContainerTool tool, ContainerProfile container) : PublishStep("Push image")
 {
+    public override bool IsDeploy => container.AzureHost is null;
+
     public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
     {
         try
@@ -139,6 +144,8 @@ internal sealed class DockerSaveStep(ContainerCli containers, ContainerTool tool
 /// <summary>Points an App Service (or one of its deployment slots) or Container App at the pushed image.</summary>
 internal sealed class AzureImageUpdateStep(AzCli az, ContainerProfile container, AzureAppReference app) : PublishStep("Update Azure app")
 {
+    public override bool IsDeploy => true;
+
     public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
     {
         var image = container.ImageNames[0];
@@ -148,18 +155,21 @@ internal sealed class AzureImageUpdateStep(AzCli az, ContainerProfile container,
         {
             if (container.AzureHost == "AppService")
             {
-                await az.SetWebAppImageAsync(app, image, cancellationToken);
+                await az.SetWebAppImageAsync(app, image, OnRetry, cancellationToken);
             }
             else
             {
-                await az.UpdateContainerAppImageAsync(app.ResourceGroup, app.Name, image, cancellationToken);
+                await az.UpdateContainerAppImageAsync(app.ResourceGroup, app.Name, image, OnRetry, cancellationToken);
             }
         }
         catch (AzCliException ex)
         {
+            context.Log.Write(LogSource.Error, ex.Details);
             throw new PublishStepException($"Could not update {appName}: {ex.Message}", ex);
         }
 
         context.Log.Info($"{appName} now runs {image}");
+
+        void OnRetry(RetryAttempt retry) => context.ReportRetry("az", retry);
     }
 }

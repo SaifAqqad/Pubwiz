@@ -53,6 +53,12 @@ public sealed class AzurePublishingCredentials(AzCli az)
 
         try
         {
+            // A failed (or cancelled) list isn't kept, so the next profile asks again.
+            if (_subscriptions is { IsCompleted: true, IsCompletedSuccessfully: false })
+            {
+                _subscriptions = null;
+            }
+
             if (await (_subscriptions ??= ListSubscriptionsAsync(cancellationToken)) is not { } subscriptions)
             {
                 return new AzureCredentialsResult.NotFound("az isn't signed in (run 'az login')");

@@ -79,7 +79,7 @@ dotnet pubwiz
 
 <p align="center"><img src="assets/screenshots/choose-order.png" alt="Choosing the order: Shop.Api and Shop.Worker at the same time, then Shop.Web, then Shop.Cli" width="820"></p>
 
-Every list can be searched by typing. <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> in the later steps goes back to the project list.
+Every list can be searched by typing. <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> in the later steps goes back to the project list, with your projects still selected and the profiles you picked as the defaults, e.g. to add another project.
 
 **3. Watch it publish**, then export the logs or a report if you need them:
 
@@ -123,6 +123,7 @@ Azure targets sign in with the [Azure CLI](https://learn.microsoft.com/cli/azure
 | `-y`, `--yes` | Don't ask for confirmation, and skip the menu after publishing. |
 | `--all` | Also list projects that normally aren't published (libraries, tests, Aspire AppHosts). |
 | `--parallel <N>` | The most projects to publish at the same time within a step (default: no limit, or the preset's). Each one is a full build, so 4 is recommended; the confirm step offers it when more would run at once. When no project has an order, how many of them to publish at once (default 1). Parallel jobs build in their own folder (`obj/pubwiz-build/<profile>`), so projects that share a library don't lock each other's files. |
+| `--no-sync-deploy` | Deploy each project as soon as it's built. By default, projects published at the same time wait for each other and deploy together. See [Deploying together](#deploying-together). |
 | `--no-app-offline` | Keep IIS apps running while publishing. By default Web Deploy takes the app offline with `app_offline.htm` so locked files can be replaced (FTP/SFTP follow their profile). |
 | `--what-if` | Build, then only show what Web Deploy would change on the server (adds, updates, deletes), without deploying. Other targets fail with a message. |
 | `--show-log` | Show live build output while publishing (toggle with <kbd>L</kbd>; <kbd>←</kbd>/<kbd>→</kbd> switch between projects). |
@@ -135,7 +136,7 @@ Azure targets sign in with the [Azure CLI](https://learn.microsoft.com/cli/azure
 
 ## Presets
 
-Presets save a batch of projects and profiles, so the next publish is one command. Save one from the wizard: choose **Save a profile as a preset** in a project's profile list, or **Save this selection as a preset** before publishing several projects. They're stored in `pubwiz.json` next to your solution:
+Presets save a batch of projects and profiles, so the next publish is one command. Save one from the wizard: choose **Save a profile as a preset** in a project's profile list, **Save this selection as a preset** before publishing several projects, or **Save as a preset** once publishing is done. They're stored in `pubwiz.json` next to your solution:
 
 ```json
 {
@@ -160,6 +161,14 @@ dotnet pubwiz --preset release
 Add `"os": "linux"` and `"arch": "arm64"` to choose the platform, like `--os` and `--arch` (see [Platform](#platform)).
 
 When a `pubwiz.json` exists, the wizard also offers its presets before asking for projects.
+
+## Deploying together
+
+Projects with the same order number go live at the same time: each one is built and packaged, then waits until the others are ready too, and they all deploy (upload, sync, update the app) at once. A waiting project is marked with `…` and says which projects it's waiting for. If one of them fails to build, the others are deployed without it.
+
+`--parallel` limits how many are built at the same time; a waiting project makes room for the next build, and the deploys themselves aren't limited. With `--parallel 1` the projects are published one after another, without waiting. Pass `--no-sync-deploy` to deploy each project as soon as it's built.
+
+Folders, zips, local images and app packages don't wait. Neither do images the .NET SDK pushes to a registry, since it builds and pushes in one go; for Azure container apps it's the app update that's done together.
 
 ## Platform
 

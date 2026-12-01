@@ -3,7 +3,7 @@ using Pubwiz.Core.Publishing;
 namespace Pubwiz.Tool.Rendering;
 
 /// <summary>
-/// Which job's log the dashboard shows: the first running job, until the user picks another with ←/→. When no job is
+/// Which job's log the dashboard shows: the first running job (one that isn't just waiting to deploy), until the user picks another with ←/→. When no job is
 /// running, it stays on the last one shown, so a failure can still be read.
 /// </summary>
 internal sealed class LogFocus
@@ -19,7 +19,9 @@ internal sealed class LogFocus
             return _picked;
         }
 
-        _followed = jobs.FirstOrDefault(job => job.Status == JobStatus.Running) ?? _followed;
+        _followed = jobs.FirstOrDefault(job => job is { Status: JobStatus.Running, IsWaitingToDeploy: false })
+                    ?? jobs.FirstOrDefault(job => job.Status == JobStatus.Running)
+                    ?? _followed;
         return _followed;
     }
 
