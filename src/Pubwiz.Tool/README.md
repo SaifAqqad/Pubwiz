@@ -6,7 +6,7 @@
 
 ## Install
 
-Requires the .NET SDK 10 or 11 (or later).
+Requires the .NET 10 SDK or later.
 
 ```bash
 dotnet tool install --global Pubwiz
@@ -35,7 +35,7 @@ It's the publish step of Visual Studio, in your terminal: it uses the `.pubxml` 
 - **Local:** folder, zip file
 - **Servers:** IIS (Web Deploy, from Windows, Linux and macOS), FTP/FTPS, SFTP (optionally running commands over SSH before and after the upload)
 - **Azure:** App Service, Function Apps, WebJobs, Container Apps, Static Web Apps (Blazor WebAssembly)
-- **Containers:** Docker/Podman, tarball, any registry
+- **Containers:** Docker/Podman, Apple container, WSL container, tarball, any registry
 - **Mobile:** Android (`.aab`, `.apk`), iOS (`.ipa`, macOS only)
 
 ## Commands

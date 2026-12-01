@@ -63,7 +63,7 @@ public sealed partial record ContainerProfile(
             Repository: profile[ProfileProperties.ContainerRepository] ?? ToRepositoryName(projectName),
             Tags: tags.Length > 0 ? tags : ["latest"],
             ArchivePath: NullIfEmpty(profile[ProfileProperties.ContainerArchiveOutputPath]),
-            LocalTool: Enum.TryParse<ContainerTool>(profile[ProfileProperties.LocalRegistry], ignoreCase: true, out var tool) ? tool : null,
+            LocalTool: Enum.TryParse<ContainerTool>(profile[ProfileProperties.LocalRegistry], ignoreCase: true, out var tool) && Enum.IsDefined(tool) ? tool : null,
             Dockerfile: profile[ProfileProperties.PubwizDockerfile] ?? "Dockerfile",
             DockerContext: profile[ProfileProperties.PubwizDockerContext] ?? ".",
             AzureHost: NullIfEmpty(profile[ProfileProperties.PubwizAzureContainerHost]));

@@ -1,4 +1,5 @@
 using Pubwiz.Core.Discovery;
+using Pubwiz.Core.Dotnet;
 using Pubwiz.Core.Profiles;
 using Pubwiz.Core.Targets;
 using Pubwiz.Core.Targets.Azure;
@@ -12,7 +13,7 @@ namespace Pubwiz.Tool.Wizard;
 /// Profiles use the property names of the SDK and Visual Studio, so <c>dotnet publish -t:PublishContainer</c>
 /// and Visual Studio understand them too.
 /// </summary>
-public sealed class ContainerProfilePage(IAnsiConsole console, ContainerCli containers, AzureSession azureSession, AzCli az, AzureAppList appList)
+public sealed class ContainerProfilePage(IAnsiConsole console, ContainerCli containers, AzureSession azureSession, AzCli az, AzureAppList appList, DotnetCli dotnet)
 {
     public async Task<PublishProfile> CreateAsync(ProjectInfo project, PublishTargetType destination, CancellationToken cancellationToken)
     {
@@ -26,7 +27,7 @@ public sealed class ContainerProfilePage(IAnsiConsole console, ContainerCli cont
         // Checked before the other questions, so nothing is typed in vain when neither is running.
         if (builder == ContainerBuilder.Dockerfile || destination == PublishTargetType.LocalContainer)
         {
-            profile[ProfileProperties.LocalRegistry] = (await ChooseToolAsync(cancellationToken)).ToString();
+            profile[ProfileProperties.LocalRegistry] = (await ChooseToolAsync(project, builder, cancellationToken)).ToString();
         }
 
         var repository = console.Ask("Image name", defaultValue: ContainerProfile.ToRepositoryName(project.Name), validate: ValidateRepository);
@@ -134,26 +135,31 @@ public sealed class ContainerProfilePage(IAnsiConsole console, ContainerCli cont
     }
 
     /// <summary>
-    /// The local container tool. When neither docker nor podman is running, the user can start one and check again,
-    /// or go back to the targets (<see cref="BackToTargetsException"/>).
+    /// The local container tool. When none is running, the user can start one and check again, or go back to the targets
+    /// (<see cref="BackToTargetsException"/>).
     /// </summary>
-    private async Task<ContainerTool> ChooseToolAsync(CancellationToken cancellationToken)
+    /// <remarks>The OS's own tool is offered when the project's SDK can load images into it.</remarks>
+    private async Task<ContainerTool> ChooseToolAsync(ProjectInfo project, ContainerBuilder builder, CancellationToken cancellationToken)
     {
-        const string checkAgain = "Check again [dim]· after starting Docker or Podman[/]";
-        const string otherTarget = "Choose another target [dim]· a tarball or registry built by the .NET SDK needs neither[/]";
+        const string checkAgain = "Check again [dim]· after starting one[/]";
+        const string otherTarget = "Choose another target [dim]· a tarball or registry built by the .NET SDK needs none[/]";
+
+        var includeNative = builder == ContainerBuilder.Sdk
+            && await dotnet.GetSdkVersionAsync(project.Directory, cancellationToken) is { Major: >= ContainerTools.NativeToolsSdkVersion };
+        var names = Enum.GetValues<ContainerTool>().Where(tool => tool.RunsHere && (includeNative || !tool.IsNative)).Select(tool => tool.DisplayName).ToList();
 
         while (true)
         {
-            var tools = await console.Status().StartAsync("Looking for docker and podman...", _ => containers.DetectAsync(cancellationToken));
+            var tools = await console.Status().StartAsync("Looking for container tools...", _ => containers.DetectAsync(includeNative, cancellationToken));
             switch (tools.Count)
             {
                 case 1:
                     return tools[0];
                 case > 1:
-                    return console.Choose("Container tool", tools);
+                    return console.Choose("Container tool", tools, tool => tool.DisplayName.EscapeMarkup());
             }
 
-            console.Write(Widgets.Warning("Neither docker nor podman is running."));
+            console.Write(Widgets.Warning($"No container tool is running (looked for {string.Join(", ", names)})."));
             console.WriteLine();
             var choice = console.Pick(Questions.Menu<string>("[bold]What now?[/]")
                 .AddChoices(checkAgain, otherTarget)

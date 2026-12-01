@@ -74,6 +74,16 @@ public sealed class DotnetCli(IProcessRunner processRunner, string executablePat
         return processRunner.RunAsync(spec, onOutput, cancellationToken);
     }
 
+    /// <summary>
+    /// The SDK used for a project in <paramref name="directory"/> (a <c>global.json</c> there may choose it), or <c>null</c>
+    /// when it can't be found out. Preview labels are dropped.
+    /// </summary>
+    public async Task<Version?> GetSdkVersionAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var result = await processRunner.RunAsync(new ProcessSpec(ExecutablePath, ["--version"]) { WorkingDirectory = directory }, cancellationToken: cancellationToken);
+        return result.Succeeded && Version.TryParse(result.Output.Trim().Split('-')[0], out var version) ? version : null;
+    }
+
     /// <summary>The IDs of the installed workloads (<c>dotnet workload list</c>), e.g. <c>maui-android</c>.</summary>
     public async Task<IReadOnlyList<string>> ListWorkloadsAsync(CancellationToken cancellationToken = default)
     {

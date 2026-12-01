@@ -8,7 +8,7 @@ namespace Pubwiz.Core.Targets.Containers;
 
 /// <summary>
 /// Builds a container image with the .NET SDK or a Dockerfile, and sends it to one destination:
-/// the local Docker/Podman, a tarball, a registry, or a registry plus an Azure app that runs it.
+/// the local container tool, a tarball, a registry, or a registry plus an Azure app that runs it.
 /// </summary>
 /// <remarks>Registered once per destination (see <see cref="ContainerProfile.Destination"/>) so jobs show the right target.</remarks>
 public sealed class ContainerTarget(DotnetCli dotnet, ContainerCli containers, AzCli az, PublishTargetType destination) : IPublishTarget
@@ -34,12 +34,18 @@ public sealed class ContainerTarget(DotnetCli dotnet, ContainerCli containers, A
 
     /// <summary>
     /// SDK images are Linux images: built on x64 for registries and Azure, and on this machine's architecture for the
-    /// local Docker/Podman or a tarball (like the SDK does). A Dockerfile decides its own platform.
+    /// local container tool or a tarball (like the SDK does). A Dockerfile decides its own platform.
     /// </summary>
     public TargetPlatform GetPlatform(PublishProfile profile) =>
         ContainerProfile.Read(profile, projectName: "app").Builder == ContainerBuilder.Dockerfile ? TargetPlatform.None
         : destination is PublishTargetType.LocalContainer or PublishTargetType.ContainerTarball ? TargetPlatform.Of(PublishOs.Linux, architecture: null)
         : TargetPlatform.Of(PublishOs.Linux);
+
+    /// <summary>Dockerfile builds only know docker's commands, so another tool isn't quietly replaced by Docker.</summary>
+    public string? GetSetupError(PublishProfile profile) =>
+        ContainerProfile.Read(profile, projectName: "app") is { Builder: ContainerBuilder.Dockerfile, LocalTool: { IsNative: true } tool }
+            ? $"Dockerfiles can't be built with {tool.DisplayName}. Set {ProfileProperties.LocalRegistry} to Docker or Podman in the profile, or let the .NET SDK build the image."
+            : null;
 
     public IReadOnlyList<PublishStep> CreateSteps(PublishRequest request)
     {
@@ -73,6 +79,11 @@ public sealed class ContainerTarget(DotnetCli dotnet, ContainerCli containers, A
                 steps.Add(new RegistrySignInStep(az, containers, container, dockerfileTool: null));
             }
 
+            if (destination == PublishTargetType.LocalContainer && container.LocalTool is { IsNative: true } nativeTool)
+            {
+                steps.Add(new CheckNativeToolStep(dotnet, containers, nativeTool));
+            }
+
             steps.Add(CreateSdkPublishStep(request, container, archivePath));
         }
 
@@ -83,7 +94,7 @@ public sealed class ContainerTarget(DotnetCli dotnet, ContainerCli containers, A
 
         steps.Add(archivePath is not null
             ? new SetFileDestinationStep(archivePath, ".tar.gz", ".tgz", ".tar")
-            : new SetDestinationStep(string.Join(", ", container.ImageNames)));
+            : new SetDestinationStep(string.Join(", ", container.ImageNames) + (container is { Registry: null, LocalTool: { IsNative: true } loadedInto } ? $" ({loadedInto.DisplayName})" : string.Empty)));
         return steps;
     }
 

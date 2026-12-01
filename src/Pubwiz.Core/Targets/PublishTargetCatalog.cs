@@ -22,7 +22,7 @@ public static class PublishTargetCatalog
         new(PublishTargetType.AzureContainerApps, PublishTargetGroup.Azure, "Azure Container Apps", "Build an image and run it on Container Apps"),
         new(PublishTargetType.AzureStaticWebApp, PublishTargetGroup.Azure, "Azure Static Web Apps", "Host the app's files on a Static Web App"),
         new(PublishTargetType.ContainerRegistry, PublishTargetGroup.Containers, "Container registry", "Push an image to ACR, Docker Hub or any registry"),
-        new(PublishTargetType.LocalContainer, PublishTargetGroup.Containers, "Local container", "Build an image into the local Docker or Podman"),
+        new(PublishTargetType.LocalContainer, PublishTargetGroup.Containers, "Local container", "Build an image into Docker, Podman or the OS's own container tool"),
         new(PublishTargetType.ContainerTarball, PublishTargetGroup.Containers, "Container tarball", "Save the image as a .tar.gz file"),
         new(PublishTargetType.MauiAndroid, PublishTargetGroup.Mobile, "Android", "Signed .apk or .aab"),
         new(PublishTargetType.MauiIos, PublishTargetGroup.Mobile, "iOS", "Signed .ipa (requires macOS)")
