@@ -26,14 +26,15 @@ public sealed class KuduCredentialsProvider(AzCli azCli)
         context.ReportDetail("getting a token from az...");
         try
         {
-            var token = await azCli.GetAccessTokenAsync(cancellationToken);
+            var token = await azCli.GetAccessTokenAsync(retry => context.ReportRetry("az", retry), cancellationToken);
             context.Log.AddSecret(token);
             context.Log.Info("Signing in to Kudu with an az access token");
             return new KuduCredentials.Bearer(token);
         }
         catch (AzCliException ex)
         {
-            throw new PublishStepException($"Could not get an access token from az ({ex.Message}). Run 'az login' and try again.");
+            context.Log.Write(LogSource.Error, ex.Details);
+            throw new PublishStepException($"Could not get an access token from az ({ex.Message}). {ex.SignInHint}", ex);
         }
     }
 }

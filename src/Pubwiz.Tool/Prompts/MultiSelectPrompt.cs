@@ -46,6 +46,12 @@ public sealed class MultiSelectPrompt<T>(string title, IReadOnlyList<T> items, F
     /// </summary>
     public Func<T, bool> IsAction { get; init; } = _ => false;
 
+    /// <summary>Items that start selected, e.g. when coming back to the list. None by default.</summary>
+    public Func<T, bool> IsInitiallySelected { get; init; } = _ => false;
+
+    /// <summary>The item the cursor starts on (the first match); the first row by default.</summary>
+    public Func<T, bool> IsInitialCursor { get; init; } = _ => false;
+
     /// <summary>
     /// Adds a row with this label after the items. Choosing it (or pressing Esc, see <see cref="EscapeChoosesExitRow"/>)
     /// returns <c>null</c>. Without it, Esc throws <see cref="PromptCancelledException"/>.
@@ -89,7 +95,9 @@ public sealed class MultiSelectPrompt<T>(string title, IReadOnlyList<T> items, F
         var extraHintLines = Hint is null ? 0 : (Markup.Remove(Hint).Length - 1) / Math.Max(console.Profile.Width, 1);
         var pageSize = console.Profile.Height - ChromeHeight - headerHeight - extraHintLines;
         var state = new MultiSelectState(searchTexts, items.Select(item => !IsAction(item) && IsSelectable(item)).ToList(), pageSize,
-            hasExitRow: ExitLabel is not null, alwaysShowSelected: !SingleSelect);
+            hasExitRow: ExitLabel is not null, alwaysShowSelected: !SingleSelect,
+            selected: Enumerable.Range(0, items.Count).Where(i => IsInitiallySelected(items[i])),
+            cursorItem: Enumerable.Range(0, items.Count).Cast<int?>().FirstOrDefault(i => IsInitialCursor(items[i!.Value])));
         _header = Header;
 
         console.Cursor.Hide();

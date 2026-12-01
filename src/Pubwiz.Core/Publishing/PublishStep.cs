@@ -3,6 +3,10 @@ namespace Pubwiz.Core.Publishing;
 public enum StepStatus
 {
     Pending,
+
+    /// <summary>Next to run, once the projects deployed at the same time are ready too (see <see cref="PublishJob.WaitingFor"/>).</summary>
+    Waiting,
+
     Running,
     Succeeded,
     Failed,
@@ -23,6 +27,12 @@ public abstract class PublishStep(string name)
 {
     /// <summary>What the step does, e.g. "Build and publish".</summary>
     public string Name { get; } = name;
+
+    /// <summary>
+    /// The step changes what's live at the destination (uploads, syncs, updates the app). In a batch, the projects that
+    /// are published at the same time wait for each other before their first deploy step (see <see cref="DeployGate"/>).
+    /// </summary>
+    public virtual bool IsDeploy => false;
 
     public StepStatus Status { get; internal set; } = StepStatus.Pending;
 

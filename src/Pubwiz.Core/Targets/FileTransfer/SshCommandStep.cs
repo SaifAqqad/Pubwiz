@@ -1,3 +1,4 @@
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Publishing;
 using Renci.SshNet;
 using Renci.SshNet.Common;
@@ -16,6 +17,8 @@ public sealed class SshCommandStep(string name, Func<PublishContext, Cancellatio
 {
     public string Command => command;
 
+    public override bool IsDeploy => true;
+
     public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
     {
         var connection = await getConnection(context, cancellationToken);
@@ -23,7 +26,9 @@ public sealed class SshCommandStep(string name, Func<PublishContext, Cancellatio
         context.ReportDetail("connecting...");
         try
         {
-            await client.ConnectAsync(cancellationToken);
+            // Only connecting is retried: the command itself may not be safe to run twice.
+            await Retry.Network.RunAsync(() => client.ConnectAsync(cancellationToken), SftpConnection.IsTransient,
+                retry => context.ReportRetry("Connecting", retry), cancellationToken);
         }
         catch (Exception ex) when (ex is SshException or System.Net.Sockets.SocketException or IOException)
         {

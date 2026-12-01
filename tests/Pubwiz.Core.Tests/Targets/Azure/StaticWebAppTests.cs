@@ -83,8 +83,16 @@ public sealed class StaticWebAppTests : IDisposable
     {
         var project = new ProjectInfo { Name = "Wasm", FilePath = "/src/Wasm/Wasm.csproj", Kind = ProjectKind.BlazorWasm };
 
-        Assert.Equal(["Build and publish", "Prepare site", "Deploy to Static Web Apps", "Done"],
+        Assert.Equal(["Build and publish", "Prepare site", "Prepare upload", "Deploy to Static Web Apps", "Done"],
             CreateTarget().CreateSteps(new PublishRequest(project, Profile())).Select(s => s.Name));
+    }
+
+    [Fact]
+    public void Target_WaitsForOtherProjectsOnlyBeforeUploading()
+    {
+        var project = new ProjectInfo { Name = "Wasm", FilePath = "/src/Wasm/Wasm.csproj", Kind = ProjectKind.BlazorWasm };
+
+        Assert.Equal("Deploy to Static Web Apps", CreateTarget().CreateSteps(new PublishRequest(project, Profile())).First(s => s.IsDeploy).Name);
     }
 
     private static StaticWebAppTarget CreateTarget()

@@ -14,7 +14,7 @@ namespace Pubwiz.Tool.Wizard;
 /// </summary>
 /// <remarks>
 /// Leaving the profile pages or the password prompts (Esc, Ctrl+C, "Back" or "Cancel") comes back to the main menu,
-/// with the projects already loaded. Esc or Ctrl+C in the main menu ends Pubwiz.
+/// with the projects already loaded and what was picked so far kept (see <see cref="WizardMemory"/>). Esc or Ctrl+C in the main menu ends Pubwiz.
 /// Started in a project's folder, the main menu is that project's profile list instead, which can show the whole solution.
 /// </remarks>
 public sealed class PublishWizard(
@@ -96,9 +96,11 @@ public sealed class PublishWizard(
             console.WriteLine();
         }
 
+        PublishProfile? lastPicked = null;
         while (true)
         {
             var pageOptions = new ProfilePageOptions(presetFilePath,
+                Selected: lastPicked,
                 PublishAgain: recent is null ? null : PresetPage.DescribeRecent(recent, DateTimeOffset.Now),
                 ShowSolution: WorkspacePage.DescribeSolution(workspace),
                 BackExits: true);
@@ -107,6 +109,7 @@ public sealed class PublishWizard(
             switch (await profilePage.ChooseAsync(project, pageOptions, cancellationToken))
             {
                 case ProfilePageResult.Chosen { Profile: var profile }:
+                    lastPicked = profile;
                     var single = new PublishBatch([new PublishSelection(project, profile) { Order = 1 }], Parallel: options.Parallel, PresetFilePath: presetFilePath);
                     if (await FinishAsync(single, options, "the profiles", cancellationToken) is { } batch)
                     {
@@ -142,6 +145,7 @@ public sealed class PublishWizard(
     private async Task<Next> ChooseFromProjectListAsync(IReadOnlyList<ProjectInfo> candidates, Workspace workspace, string presetFilePath,
         WizardOptions options, RecentRun? recent, CancellationToken cancellationToken)
     {
+        var memory = new WizardMemory();
         while (true)
         {
             // Read each time the list is shown, so the "x ago" stays right after going back to it.
@@ -158,7 +162,7 @@ public sealed class PublishWizard(
             }
 
             PublishBatch? batch = null;
-            switch (await PickProjectsAsync(candidates, actions, gitHeader, gitHeaderUpdate, cancellationToken))
+            switch (await PickProjectsAsync(candidates, actions, memory, gitHeader, gitHeaderUpdate, cancellationToken))
             {
                 case null:
                     return new Next.Exit();
@@ -178,7 +182,7 @@ public sealed class PublishWizard(
 
                 case var rows:
                     var projects = rows.OfType<ProjectRow.Project>().Select(row => row.Info).ToList();
-                    batch = await ChooseProfilesAsync(projects, presetFilePath, options, cancellationToken);
+                    batch = await ChooseProfilesAsync(projects, memory, presetFilePath, options, cancellationToken);
                     break;
             }
 
@@ -212,16 +216,23 @@ public sealed class PublishWizard(
     /// Space-selected projects are published as a batch; pressing Enter without selecting publishes only the
     /// highlighted project, or runs the highlighted action.
     /// </summary>
+    /// <param name="projects">The projects to list.</param>
     /// <param name="actions">Rows shown above the projects.</param>
+    /// <param name="memory">What was picked before going back to this list; updated with the answer.</param>
+    /// <param name="header">The git line.</param>
+    /// <param name="headerUpdate">The git line after the fetch.</param>
+    /// <param name="cancellationToken">Cancels the list.</param>
     /// <returns>The chosen projects, a single action, or <c>null</c> when the user chose Exit.</returns>
     private async Task<IReadOnlyList<ProjectRow>?> PickProjectsAsync(IReadOnlyList<ProjectInfo> projects, IReadOnlyList<ProjectRow> actions,
-        string? header, Task<string?>? headerUpdate, CancellationToken cancellationToken)
+        WizardMemory memory, string? header, Task<string?>? headerUpdate, CancellationToken cancellationToken)
     {
         List<ProjectRow> rows = [.. actions, .. projects.Select(p => new ProjectRow.Project(p))];
         var prompt = new MultiSelectPrompt<ProjectRow>("Which projects do you want to publish?", rows, RowColumns)
         {
             IsSelectable = row => row is ProjectRow.Project { Info.EvaluationError: null },
             IsAction = row => row is not ProjectRow.Project,
+            IsInitiallySelected = row => row is ProjectRow.Project { Info: var project } && memory.WasSelected(project),
+            IsInitialCursor = row => row is ProjectRow.Project { Info: var project } && memory.WasHighlighted(project),
             ExitLabel = "Exit",
             Header = header,
             HeaderUpdate = headerUpdate,
@@ -233,6 +244,7 @@ public sealed class PublishWizard(
             return null;
         }
 
+        memory.RememberProjects(result.Selected.OfType<ProjectRow.Project>().Select(row => row.Info), (result.Highlighted as ProjectRow.Project)?.Info);
         if (result.Selected.Count == 0 && result.Highlighted is not ProjectRow.Project)
         {
             return [result.Highlighted];
@@ -248,20 +260,21 @@ public sealed class PublishWizard(
     /// Chooses (or creates) a profile for each project, then asks before publishing.
     /// </summary>
     /// <returns>What to publish, or <c>null</c> to go back to the main menu.</returns>
-    private Task<PublishBatch?> ChooseProfilesAsync(IReadOnlyList<ProjectInfo> projects, string presetFilePath, WizardOptions options,
+    private Task<PublishBatch?> ChooseProfilesAsync(IReadOnlyList<ProjectInfo> projects, WizardMemory memory, string presetFilePath, WizardOptions options,
         CancellationToken cancellationToken) =>
         CancellableAsync(async token =>
         {
-            if (await ChooseProfileForEachAsync(projects, presetFilePath, token) is not { } selections)
+            if (await ChooseProfileForEachAsync(projects, memory, presetFilePath, token) is not { } selections)
             {
                 return null;
             }
 
-            // Everything at the same time to start with; the order list changes that.
-            var batch = new PublishBatch(selections.Select(s => s with { Order = 1 }).ToList(), Parallel: options.Parallel, PresetFilePath: presetFilePath);
+            // Everything at the same time to start with (or the order chosen before going back); the order list changes that.
+            var batch = new PublishBatch(selections.Select(s => s with { Order = memory.OrderOf(s.Project) }).ToList(), Parallel: options.Parallel, PresetFilePath: presetFilePath);
             if (selections.Count > 1)
             {
                 batch = confirmPage.ChooseOrder(batch);
+                memory.RememberOrders(batch);
             }
 
             return await ConfirmAndAskAsync(batch, options, CancelLabel("the projects"), token);
@@ -333,10 +346,10 @@ public sealed class PublishWizard(
 
     /// <summary>
     /// Asks for each project's profile in turn. From the second project on, the list can go back to the previous
-    /// project (e.g. after a misclick), which starts on the profile picked there before.
+    /// project (e.g. after a misclick). A project that had a profile picked before starts on it.
     /// </summary>
     /// <returns>A profile per project, or <c>null</c> when the user went back to the project list.</returns>
-    private async Task<IReadOnlyList<PublishSelection>?> ChooseProfileForEachAsync(IReadOnlyList<ProjectInfo> projects, string presetFilePath,
+    private async Task<IReadOnlyList<PublishSelection>?> ChooseProfileForEachAsync(IReadOnlyList<ProjectInfo> projects, WizardMemory memory, string presetFilePath,
         CancellationToken cancellationToken)
     {
         var chosen = new PublishProfile?[projects.Count];
@@ -353,11 +366,12 @@ public sealed class PublishWizard(
             var options = new ProfilePageOptions(
                 PresetFilePath: projects.Count == 1 ? presetFilePath : null,
                 PreviousProject: index > 0 ? projects[index - 1].Name : null,
-                Selected: chosen[index]);
+                Selected: memory.ProfileOf(project));
 
             switch (await profilePage.ChooseAsync(project, options, cancellationToken))
             {
                 case ProfilePageResult.Chosen { Profile: var profile }:
+                    memory.RememberProfile(project, profile);
                     chosen[index++] = profile;
                     break;
 

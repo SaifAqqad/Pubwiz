@@ -44,6 +44,19 @@ public sealed class WebDeployClient
         options ??= new WebDeploySyncOptions();
         NrbfOptionsWriter.Validate(options);
 
+        try
+        {
+            return await SyncFolderCoreAsync(endpoint, credentials, localFolder, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or HttpIOException)
+        {
+            throw new WebDeployException($"The connection to {endpoint.ServiceUrl.Host} failed: {ex.InnerException?.Message ?? ex.Message}", inner: ex) { IsTransient = true };
+        }
+    }
+
+    private async Task<WebDeployResult> SyncFolderCoreAsync(
+        WebDeployEndpoint endpoint, WebDeployCredentials credentials, string localFolder, WebDeploySyncOptions options, CancellationToken cancellationToken)
+    {
         var sourcePath = Path.GetFullPath(localFolder);
         var tree = SourceDirectory.FromDirectory(sourcePath);
         var body = new MsDeployBodyWriter(sourcePath, Environment.MachineName);
@@ -264,6 +277,10 @@ public sealed class WebDeployClient
         }
 
         var status = (int)response.StatusCode;
-        return new WebDeployException($"{context}: the server returned HTTP {status} {response.ReasonPhrase}.");
+        return new WebDeployException($"{context}: the server returned HTTP {status} {response.ReasonPhrase}.")
+        {
+            IsTransient = response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+                or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable
+        };
     }
 }

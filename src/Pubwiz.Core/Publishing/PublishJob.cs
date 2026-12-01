@@ -49,6 +49,15 @@ public sealed class PublishJob
     /// <summary>The step that is running now.</summary>
     public PublishStep? CurrentStep => Steps.FirstOrDefault(s => s.Status == StepStatus.Running);
 
+    /// <summary>Built and ready to deploy, but the projects deployed at the same time aren't yet (see <see cref="WaitingFor"/>).</summary>
+    public bool IsWaitingToDeploy => Status == JobStatus.Running && Steps.Any(s => s.Status == StepStatus.Waiting);
+
+    /// <summary>The projects that still have to be built before this one is deployed; empty when it isn't waiting.</summary>
+    public IReadOnlyList<string> WaitingFor => IsWaitingToDeploy ? DeployGate?.NotReady ?? [] : [];
+
+    /// <summary>Where the job waits before its first deploy step; <c>null</c> when it deploys as soon as it's ready.</summary>
+    internal DeployGate? DeployGate { get; set; }
+
     /// <summary>The step that failed, if any.</summary>
     public PublishStep? FailedStep => Steps.FirstOrDefault(s => s.Status == StepStatus.Failed);
 

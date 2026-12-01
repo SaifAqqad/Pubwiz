@@ -28,6 +28,13 @@ public sealed class FakeHttpHandler : HttpMessageHandler
         return this;
     }
 
+    /// <summary>Fails the next request without a response, like a dropped connection.</summary>
+    public FakeHttpHandler Throw(Exception exception)
+    {
+        _responses.Enqueue(_ => throw exception);
+        return this;
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         long? bodyLength = null;

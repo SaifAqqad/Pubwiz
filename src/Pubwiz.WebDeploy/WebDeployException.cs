@@ -15,4 +15,10 @@ public sealed class WebDeployException : Exception
     /// connects anyway.
     /// </summary>
     public bool IsUntrustedCertificate { get; init; }
+
+    /// <summary>
+    /// <c>true</c> when the server couldn't be reached, dropped the connection, or was too busy to answer, so syncing again
+    /// can work. A sync can be repeated: it only sends what's still different.
+    /// </summary>
+    public bool IsTransient { get; init; }
 }

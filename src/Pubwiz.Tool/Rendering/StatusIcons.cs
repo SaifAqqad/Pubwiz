@@ -18,8 +18,12 @@ public static class StatusIcons
         ? $"[{Widgets.PrimaryColorMarkup}]{LiveRegion.Spinner}[/]"
         : $"[{Widgets.PrimaryColorMarkup} bold]»[/]";
 
+    /// <summary>Built, and waiting for the other projects of its step before deploying.</summary>
+    public const string Waiting = "[yellow]…[/]";
+
     public static string ForStep(StepStatus status, bool live = false) => status switch
     {
+        StepStatus.Waiting => Waiting,
         StepStatus.Running => Running(live),
         StepStatus.Succeeded => "[green]✓[/]",
         StepStatus.Failed => "[red]✕[/]",
@@ -35,6 +39,9 @@ public static class StatusIcons
         JobStatus.Cancelled => "[yellow]–[/]",
         _ => "[grey]○[/]"
     };
+
+    /// <summary>The job's status icon; a job waiting to deploy is running, but has no spinner since it isn't doing anything.</summary>
+    public static string ForJob(PublishJob job, bool live = false) => job.IsWaitingToDeploy ? Waiting : ForJob(job.Status, live);
 
     public static string JobStatusText(JobStatus status) => status switch
     {

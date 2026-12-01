@@ -20,7 +20,8 @@ The folders follow a publish from start to finish.
    `.publishsettings` file into profiles. `ProfileProperties` names every property Pubwiz reads or writes.
 3. **`Publishing/`** is the engine. `PublishRunner.CreateJob` takes a `PublishRequest` (project + profile), finds the
    first `IPublishTarget` that can publish the profile, and asks it for the job's `PublishStep`s. `RunAsync` then runs
-   the steps of each job in order (several jobs can run in parallel). Steps share a `PublishContext` and write to the
+   the steps of each job in order (several jobs can run in parallel, and wait for each other at a `DeployGate` before
+   their first step with `IsDeploy`). Steps share a `PublishContext` and write to the
    job's `PublishLog`. `Steps/` holds the steps several targets use, like the staging `dotnet publish`.
 4. **`Targets/`** has one folder per destination. Each holds the target (`IPublishTarget`), its own steps, and the
    clients it needs, so everything about a destination is in one place:
@@ -52,7 +53,8 @@ Other folders:
 2. Create `Targets/<Name>/<Name>Target.cs` implementing `IPublishTarget`:
    - `CanPublish`: which profiles it handles (usually by `WebPublishMethod`).
    - `RequiresPassword`, and `GetSetupError` if it needs something this machine may not have.
-   - `CreateSteps`: usually `StagingPublish.CreateStep` first, then the target's own steps, then `SetDestinationStep`.
+   - `CreateSteps`: usually `StagingPublish.CreateStep` first, then the target's own steps, then `SetDestinationStep`. Override
+     `IsDeploy` in the steps that change what's live.
 3. In `Pubwiz.Tool`, register the target in `Infrastructure/ServiceRegistration.cs` (the first target that can publish a
    profile wins, so order matters) and add a profile page under `Wizard/`.
 4. Add tests under `tests/Pubwiz.Core.Tests/Targets/<Name>/`; the test project mirrors these folders.

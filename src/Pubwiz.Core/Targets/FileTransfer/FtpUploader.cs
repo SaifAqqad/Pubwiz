@@ -38,7 +38,7 @@ public sealed class FtpUploader(FtpConnection connection) : IFileUploader
         }
         catch (Exception ex) when (ex is FtpException or IOException or System.Security.Authentication.AuthenticationException or System.Net.Sockets.SocketException)
         {
-            throw new UploadException($"Could not connect to ftp://{connection.Host}:{connection.Port}: {ex.Message}", ex);
+            throw new UploadException($"Could not connect to ftp://{connection.Host}:{connection.Port}: {ex.Message}", ex) { IsTransient = IsTransient(ex) };
         }
     }
 
@@ -65,10 +65,33 @@ public sealed class FtpUploader(FtpConnection connection) : IFileUploader
                 await _client.DeleteFile($"{remoteDirectory.TrimEnd('/')}/{AppOffline.FileName}", cancellationToken);
             }
         }
-        catch (FtpException ex)
+        catch (Exception ex) when (ex is FtpException or IOException or System.Net.Sockets.SocketException or TimeoutException)
         {
-            throw new UploadException($"FTP upload failed: {ex.InnerException?.Message ?? ex.Message}", ex);
+            throw new UploadException($"FTP upload failed: {ex.InnerException?.Message ?? ex.Message}", ex) { IsTransient = IsTransient(ex) };
         }
+    }
+
+    /// <summary>
+    /// A lost or refused connection, or one of the server's "try again later" answers (4xx, e.g. 421 too many connections).
+    /// FluentFTP wraps what went wrong, so the causes are looked at too.
+    /// </summary>
+    internal static bool IsTransient(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            switch (current)
+            {
+                case FtpAuthenticationException or System.Security.Authentication.AuthenticationException:
+                    return false;
+                case FtpCommandException command:
+                    return command.CompletionCode?.StartsWith('4') == true;
+                case IOException and not (FileNotFoundException or DirectoryNotFoundException):
+                case System.Net.Sockets.SocketException or TimeoutException:
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     public async ValueTask DisposeAsync()

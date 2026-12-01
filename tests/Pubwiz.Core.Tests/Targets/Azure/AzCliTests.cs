@@ -123,7 +123,7 @@ public class AzCliTests
     {
         var az = new FakeAzRunner().Answer("webapp config container set", string.Empty);
 
-        await az.CreateAzCli().SetWebAppImageAsync(new AzureAppReference("sub-1", "rg", "contoso", "staging"), "contoso.azurecr.io/api:1", TestContext.Current.CancellationToken);
+        await az.CreateAzCli().SetWebAppImageAsync(new AzureAppReference("sub-1", "rg", "contoso", "staging"), "contoso.azurecr.io/api:1", cancellationToken: TestContext.Current.CancellationToken);
 
         var command = Assert.Single(az.Commands);
         Assert.Contains("--name contoso", command);

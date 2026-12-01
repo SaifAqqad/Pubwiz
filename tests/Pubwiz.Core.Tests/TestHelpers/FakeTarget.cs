@@ -10,6 +10,10 @@ public sealed class DelegateStep(string name, Func<PublishContext, CancellationT
 {
     public bool Ran { get; private set; }
 
+    public bool Deploys { get; init; }
+
+    public override bool IsDeploy => Deploys;
+
     public override Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
     {
         Ran = true;

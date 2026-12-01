@@ -1,4 +1,5 @@
 using Pubwiz.Core.Dotnet;
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Infrastructure.Processes;
 using Pubwiz.Core.Profiles;
 using Pubwiz.Core.Publishing;
@@ -54,11 +55,13 @@ public sealed partial class StaticWebAppTarget(DotnetCli dotnet, AzCli az, Stati
 
     public IReadOnlyList<PublishStep> CreateSteps(PublishRequest request)
     {
-        var deploy = new DeployStep(az, downloader, processRunner, StagingPublish.GetStagingDirectory(request) + "-swa");
+        var prepareUpload = new PrepareUploadStep(az, downloader);
+        var deploy = new DeployStep(prepareUpload, processRunner, StagingPublish.GetStagingDirectory(request) + "-swa");
         return
         [
             StagingPublish.CreateStep(dotnet, request),
             new PrepareSiteStep(),
+            prepareUpload,
             deploy,
             new SetDestinationStep(() => deploy.SiteUrl ?? request.Profile[ProfileProperties.SiteUrlToLaunchAfterPublish] ?? request.Profile[ProfileProperties.PubwizAzureAppName]!)
         ];
@@ -85,32 +88,71 @@ public sealed partial class StaticWebAppTarget(DotnetCli dotnet, AzCli az, Stati
         }
     }
 
-    /// <summary>Gets the deployment token and runs StaticSitesClient with the settings <c>swa deploy</c> gives it.</summary>
-    private sealed partial class DeployStep(AzCli az, StaticSitesClientDownloader downloader, IProcessRunner processRunner, string workingDirectory)
+    /// <summary>
+    /// Gets the deployment token and StaticSitesClient. It's a step of its own (both can take a while), so that a batch's
+    /// apps are ready to upload when they're deployed at the same time.
+    /// </summary>
+    private sealed class PrepareUploadStep(AzCli az, StaticSitesClientDownloader downloader) : PublishStep("Prepare upload")
+    {
+        public string? Token { get; private set; }
+
+        public string? ClientPath { get; private set; }
+
+        public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
+        {
+            Token = await GetTokenAsync(context, cancellationToken);
+            context.Log.AddSecret(Token);
+
+            try
+            {
+                ClientPath = await Retry.Network.RunAsync(() => downloader.EnsureAsync(status =>
+                {
+                    context.ReportDetail(status);
+                    context.Log.Info(status);
+                }, cancellationToken), ex => ex is HttpRequestException or IOException, retry => context.ReportRetry("Getting StaticSitesClient", retry), cancellationToken);
+            }
+            catch (Exception ex) when (ex is StaticWebAppException or HttpRequestException or IOException)
+            {
+                throw new PublishStepException(ex.Message, ex);
+            }
+        }
+
+        private async Task<string> GetTokenAsync(PublishContext context, CancellationToken cancellationToken)
+        {
+            var profile = context.Request.Profile;
+            if (UsesDeploymentToken(profile))
+            {
+                return context.Request.Password ?? throw new PublishStepException("No deployment token was given.");
+            }
+
+            var appName = profile[ProfileProperties.PubwizAzureAppName]!;
+            context.ReportDetail($"az staticwebapp secrets list --name {appName}");
+            try
+            {
+                return await az.GetStaticWebAppDeploymentTokenAsync(profile[ProfileProperties.PubwizAzureResourceGroup]!, appName,
+                    profile[ProfileProperties.PubwizAzureSubscriptionId], retry => context.ReportRetry("az", retry), cancellationToken);
+            }
+            catch (AzCliException ex)
+            {
+                context.Log.Write(LogSource.Error, ex.Details);
+                throw new PublishStepException($"Could not get the deployment token of {appName} from az ({ex.Message}). {ex.SignInHint}", ex);
+            }
+        }
+    }
+
+    /// <summary>Runs StaticSitesClient with the settings <c>swa deploy</c> gives it.</summary>
+    private sealed partial class DeployStep(PrepareUploadStep prepared, IProcessRunner processRunner, string workingDirectory)
         : PublishStep("Deploy to Static Web Apps")
     {
+        public override bool IsDeploy => true;
+
         /// <summary>The URL StaticSitesClient reports ("Visit your site at: ..."), which differs per environment.</summary>
         public string? SiteUrl { get; private set; }
 
         public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
         {
             var profile = context.Request.Profile;
-            var token = await GetTokenAsync(context, cancellationToken);
-            context.Log.AddSecret(token);
-
-            string client;
-            try
-            {
-                client = await downloader.EnsureAsync(status =>
-                {
-                    context.ReportDetail(status);
-                    context.Log.Info(status);
-                }, cancellationToken);
-            }
-            catch (Exception ex) when (ex is StaticWebAppException or HttpRequestException or IOException)
-            {
-                throw new PublishStepException(ex.Message, ex);
-            }
+            var (client, token) = (prepared.ClientPath!, prepared.Token!);
 
             // StaticSitesClient writes its zips to the current folder, so it runs in a folder of its own.
             if (Directory.Exists(workingDirectory))
@@ -143,27 +185,6 @@ public sealed partial class StaticWebAppTarget(DotnetCli dotnet, AzCli az, Stati
             if (!result.Succeeded)
             {
                 throw new PublishStepException(errors.FirstOrDefault() ?? $"StaticSitesClient exited with code {result.ExitCode}");
-            }
-        }
-
-        private async Task<string> GetTokenAsync(PublishContext context, CancellationToken cancellationToken)
-        {
-            var profile = context.Request.Profile;
-            if (UsesDeploymentToken(profile))
-            {
-                return context.Request.Password ?? throw new PublishStepException("No deployment token was given.");
-            }
-
-            var appName = profile[ProfileProperties.PubwizAzureAppName]!;
-            context.ReportDetail($"az staticwebapp secrets list --name {appName}");
-            try
-            {
-                return await az.GetStaticWebAppDeploymentTokenAsync(profile[ProfileProperties.PubwizAzureResourceGroup]!, appName,
-                    profile[ProfileProperties.PubwizAzureSubscriptionId], cancellationToken);
-            }
-            catch (AzCliException ex)
-            {
-                throw new PublishStepException($"Could not get the deployment token of {appName} from az ({ex.Message}). Run 'az login' and try again.", ex);
             }
         }
 

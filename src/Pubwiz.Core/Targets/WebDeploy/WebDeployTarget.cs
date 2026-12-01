@@ -1,4 +1,5 @@
 using Pubwiz.Core.Dotnet;
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Profiles;
 using Pubwiz.Core.Publishing;
 using Pubwiz.Core.Publishing.Steps;
@@ -128,6 +129,8 @@ public sealed class WebDeployTarget(DotnetCli dotnet, MsDeployCli msdeploy, WebD
     /// <summary>Runs <c>msdeploy -verb:sync</c> from the staging folder to the IIS application.</summary>
     private sealed class SyncStep(string name, MsDeployCli msdeploy, WebDeployEndpoint endpoint, LoginSource login) : PublishStep(name)
     {
+        public override bool IsDeploy => true;
+
         public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
         {
             var options = await login.CreateSyncOptionsAsync(context, endpoint, cancellationToken);
@@ -204,6 +207,8 @@ public sealed class WebDeployTarget(DotnetCli dotnet, MsDeployCli msdeploy, WebD
     /// <summary>Syncs the staging folder to the IIS application with the built-in client (no msdeploy.exe).</summary>
     private sealed class BuiltInSyncStep(string name, WebDeployClient client, WebDeployEndpoint endpoint, LoginSource login) : PublishStep(name)
     {
+        public override bool IsDeploy => true;
+
         public override async Task ExecuteAsync(PublishContext context, CancellationToken cancellationToken)
         {
             var options = await login.CreateSyncOptionsAsync(context, endpoint, cancellationToken);
@@ -221,7 +226,9 @@ public sealed class WebDeployTarget(DotnetCli dotnet, MsDeployCli msdeploy, WebD
             context.ReportDetail($"{(options.WhatIf ? "previewing" : "syncing to")} {endpoint.ServiceUrl.Host}");
             try
             {
-                var result = await client.SyncFolderAsync(endpoint, credentials, options.SourceDirectory, clientOptions, cancellationToken);
+                // msdeploy.exe does the same (its retryAttempts setting).
+                var result = await Retry.Network.RunAsync(() => client.SyncFolderAsync(endpoint, credentials, options.SourceDirectory, clientOptions, cancellationToken),
+                    ex => ex is WebDeployException { IsTransient: true }, retry => context.ReportRetry("Web Deploy", retry), cancellationToken);
                 if (result.WhatIf)
                 {
                     context.Log.Info($"Preview: Web Deploy would make {result.ChangeCount} change(s); nothing was deployed.");
