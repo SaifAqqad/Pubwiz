@@ -50,6 +50,11 @@ public sealed class ContainerTarget(DotnetCli dotnet, ContainerCli containers, A
     public IReadOnlyList<PublishStep> CreateSteps(PublishRequest request)
     {
         var container = ContainerProfile.Read(request.Profile, request.Project.Name);
+        if (request.ContainerTags is { Count: > 0 } tags)
+        {
+            container = container with { Tags = tags };
+        }
+
         var pushes = container.Registry is not null && container.ArchivePath is null;
         var archivePath = container.ArchivePath is null ? null : ResolveArchivePath(request, container);
 
@@ -142,6 +147,17 @@ public sealed class ContainerTarget(DotnetCli dotnet, ContainerCli containers, A
         else if (container.Registry is not null)
         {
             properties[ProfileProperties.ContainerRegistry] = container.Registry;
+        }
+
+        if (request.ContainerTags is { Count: > 0 })
+        {
+            // The SDK refuses ContainerImageTag next to ContainerImageTags, so the single tag is emptied, along with the
+            // Visual Studio properties the SDK's targets copy into it (a target can change a -p property).
+            // The quotes keep MSBuild from reading the ; between tags as the start of another property.
+            properties[ProfileProperties.ContainerImageTags] = $"\"{string.Join(';', container.Tags)}\"";
+            properties[ProfileProperties.ContainerImageTag] = string.Empty;
+            properties[ProfileProperties.PublishImageTag] = string.Empty;
+            properties["AutoGenerateImageTag"] = "false";
         }
 
         var options = new DotnetPublishOptions(request.Project.FilePath)

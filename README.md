@@ -116,6 +116,7 @@ Azure targets sign in with the [Azure CLI](https://learn.microsoft.com/cli/azure
 | `-c`, `--configuration` | Build configuration, overriding the profiles' (e.g. `Release` or `Debug`). |
 | `--os <OS>` | The OS to build for (`win`, `linux` or `osx`) when the target doesn't decide it: folders, zips, FTP and SFTP. Add the architecture to set both, e.g. `--os linux-arm64`. See [Platform](#platform). |
 | `-a`, `--arch <ARCH>` | The architecture to build for: `x64`, `arm64`, `x86` or `arm`. See [Platform](#platform). |
+| `--tag <TAG>` | The image tag for container profiles, instead of each profile's tags: local images, tarballs, any registry (ACR included) and Azure apps, which run the first tag. Repeatable or comma separated, e.g. `--tag 1.4.0 --tag latest`. The confirm page can change it too. |
 | `--preset <NAME>` | Run a saved preset from `pubwiz.json`. |
 | `--preset-file <FILE>` | The preset file to use (default: `pubwiz.json` in the folder or its parents). |
 | `--project <NAME>` | Publish this project (name or `.csproj` path) without the wizard; repeatable. Add `:N` to set its order, e.g. `--project Shop.Api:1 --project Shop.Worker:1 --project Shop.Web:2` (the same number publishes at the same time). Needs `--profile`. |
@@ -197,6 +198,7 @@ Without a terminal (or with `CI=true`), Pubwiz never prompts. Tell it what to pu
 ```bash
 dotnet pubwiz --preset release --yes --report artifacts/publish.json --log-dir artifacts/logs
 dotnet pubwiz --project Shop.Api --project Shop.Worker --profile Staging --yes
+dotnet pubwiz --preset images --tag "$GITHUB_SHA" --tag latest --yes   # container images tagged per build
 ```
 
 - **Passwords** are read from `PUBWIZ_PASSWORD_<PROFILE>` (the profile name in upper case, other characters as `_`), then `PUBWIZ_PASSWORD`, then Azure (for App Service profiles, with `az`), then the OS keychain.

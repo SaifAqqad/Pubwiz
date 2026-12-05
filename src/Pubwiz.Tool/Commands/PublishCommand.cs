@@ -3,6 +3,7 @@ using Pubwiz.Core.Infrastructure.Platform;
 using Pubwiz.Core.Presets;
 using Pubwiz.Core.Publishing;
 using Pubwiz.Core.Reporting;
+using Pubwiz.Core.Targets.Containers;
 using Pubwiz.Tool.Credentials;
 using Pubwiz.Tool.Infrastructure;
 using Pubwiz.Tool.Rendering;
@@ -52,6 +53,13 @@ public sealed class PublishCommand(
         /// <summary>The architecture from <see cref="Arch"/> or <see cref="Os"/> (<c>linux-arm64</c>); <c>null</c> when neither gives one.</summary>
         public string? ParsedArchitecture => PublishPlatform.ParseArchitecture(Arch)
             ?? (Os is not null && PublishPlatform.TryParsePlatform(Os, out _, out var architecture) ? architecture : null);
+
+        [CommandOption("--tag <TAG>")]
+        [Description("The image tag for container profiles, instead of each profile's tags: local images, tarballs, registries and Azure. Repeatable or comma separated, e.g. --tag 1.4.0 --tag latest")]
+        public string[] Tags { get; init; } = [];
+
+        /// <summary>The tags from <see cref="Tags"/>; <c>null</c> when none were given.</summary>
+        public IReadOnlyList<string>? ParsedTags => Tags.SelectMany(ContainerProfile.SplitTags).ToList() is { Count: > 0 } tags ? tags : null;
 
         [CommandOption("--preset <NAME>")]
         [Description("Run a saved preset from pubwiz.json instead of the wizard")]
@@ -135,6 +143,11 @@ public sealed class PublishCommand(
             if (osArchitecture is not null && Arch is not null && osArchitecture != PublishPlatform.ParseArchitecture(Arch))
             {
                 return ValidationResult.Error($"--os {Os} and --arch {Arch} give different architectures; use one of them");
+            }
+
+            if (ContainerProfilePage.ValidateTags(string.Join(',', Tags)) is { } tagError)
+            {
+                return ValidationResult.Error($"--tag: {tagError}");
             }
 
             if (Parallel is < 1)
@@ -242,16 +255,17 @@ public sealed class PublishCommand(
         // The wizard asks before publishing itself, since cancelling there goes back to its project list.
         // It shows the git line above its project list.
         return await wizard.RunAsync(new WizardOptions(path, settings.IncludeAll, Confirm: !settings.Yes, Git: gitStatus, Parallel: settings.Parallel,
-            Recent: offer.Shown ? null : recent, Os: settings.ParsedOs, Architecture: settings.ParsedArchitecture), cancellationToken);
+            Recent: offer.Shown ? null : recent, Os: settings.ParsedOs, Architecture: settings.ParsedArchitecture, ContainerTags: settings.ParsedTags), cancellationToken);
 
         async Task<PublishBatch?> ConfirmAsync(PublishBatch batch)
         {
-            // --parallel, --os and --arch win over the preset's settings; applied here so the confirm question shows what will happen.
+            // --parallel, --os, --arch and --tag win over the preset's settings; applied here so the confirm question shows what will happen.
             batch = batch with
             {
                 Parallel = settings.Parallel ?? batch.Parallel,
                 Os = settings.ParsedOs ?? batch.Os,
-                Architecture = settings.ParsedArchitecture ?? batch.Architecture
+                Architecture = settings.ParsedArchitecture ?? batch.Architecture,
+                ContainerTags = settings.ParsedTags ?? batch.ContainerTags
             };
 
             // Whatever is known now: the confirm question doesn't wait for the fetch.
@@ -284,6 +298,7 @@ public sealed class PublishCommand(
                 Configuration = settings.Configuration ?? batch.Configuration,
                 Os = batch.Os,
                 Architecture = batch.Architecture,
+                ContainerTags = batch.ContainerTags,
                 Verbose = settings.Verbose,
                 Password = runner.NeedsPassword(profile) ? await passwords.GetAsync(project, profile, GetPasswordPrompt(interactive, settings), cancellationToken) : null,
                 Git = await git.GetInfoAsync(project.Directory, cancellationToken: cancellationToken)

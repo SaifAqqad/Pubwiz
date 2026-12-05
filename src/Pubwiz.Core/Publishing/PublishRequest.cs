@@ -38,6 +38,12 @@ public sealed record PublishRequest(ProjectInfo Project, PublishProfile Profile)
     /// <summary>The platform to build for, and the runtime identifier passed to <c>dotnet publish</c>.</summary>
     public ResolvedPlatform Platform => PublishPlatform.Resolve(Project, Profile, TargetPlatform, Os, Architecture);
 
+    /// <summary>
+    /// The image tags of container profiles, e.g. <c>1.4.0</c> and <c>latest</c>, instead of the profile's tags
+    /// (<c>--tag</c> or the confirm page). <c>null</c> keeps the profile's. Other targets ignore it.
+    /// </summary>
+    public IReadOnlyList<string>? ContainerTags { get; init; }
+
     /// <summary>Use detailed build output.</summary>
     public bool Verbose { get; init; }
 

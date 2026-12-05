@@ -163,6 +163,24 @@ public class ContainerProfileTests
     }
 
     [Fact]
+    public void OverridingTags_ArePassedToTheSdkInsteadOfTheProfiles()
+    {
+        var target = new ContainerTarget(new DotnetCli(new ProcessRunner(), "dotnet"), new ContainerCli(new ProcessRunner()), new AzCli(new ProcessRunner()), PublishTargetType.ContainerRegistry);
+        var project = new ProjectInfo { Name = "Api", FilePath = "/src/Api/Api.csproj", Kind = ProjectKind.Web };
+        var profile = Profile((ProfileProperties.ContainerRegistry, "ghcr.io"), (ProfileProperties.PublishImageTag, "latest"));
+
+        var overridden = target.CreateSteps(new PublishRequest(project, profile) { ContainerTags = ["1.4.0", "stable"] });
+        var kept = target.CreateSteps(new PublishRequest(project, profile));
+
+        var properties = Assert.IsType<DotnetPublishStep>(overridden[1]).Options.Properties;
+        Assert.Equal("\"1.4.0;stable\"", properties[ProfileProperties.ContainerImageTags]);
+        Assert.Equal(string.Empty, properties[ProfileProperties.ContainerImageTag]);
+        Assert.Equal(string.Empty, properties[ProfileProperties.PublishImageTag]);
+
+        Assert.False(Assert.IsType<DotnetPublishStep>(kept[1]).Options.Properties.ContainsKey(ProfileProperties.ContainerImageTags));
+    }
+
+    [Fact]
     public void RequiresPassword_OnlyForRegistriesWithAUserName()
     {
         var registry = new ContainerTarget(new DotnetCli(new ProcessRunner(), "dotnet"), new ContainerCli(new ProcessRunner()), new AzCli(new ProcessRunner()), PublishTargetType.ContainerRegistry);
