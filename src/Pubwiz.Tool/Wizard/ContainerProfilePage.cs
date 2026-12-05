@@ -82,11 +82,10 @@ public sealed class ContainerProfilePage(IAnsiConsole console, ContainerCli cont
         ? null
         : "Use lowercase letters and digits, with ., _ or - between them (and / between path parts), e.g. contoso/shop-api";
 
-    private static string? ValidateTags(string tags) => SplitTags(tags).FirstOrDefault(tag => !ContainerProfile.IsValidTag(tag)) is { } invalid
+    /// <summary>Checks comma-separated tags; also used for <c>--tag</c> and the confirm page.</summary>
+    internal static string? ValidateTags(string tags) => ContainerProfile.SplitTags(tags).FirstOrDefault(tag => !ContainerProfile.IsValidTag(tag)) is { } invalid
         ? $"'{invalid}' isn't a valid tag: use letters, digits, _, . and -, not starting with . or -"
         : null;
-
-    private static string[] SplitTags(string tags) => tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>
     /// One tag goes in Visual Studio's <c>PublishImageTag</c>, several in the SDK's <c>ContainerImageTags</c>
@@ -94,7 +93,7 @@ public sealed class ContainerProfilePage(IAnsiConsole console, ContainerCli cont
     /// </summary>
     private static void SetTags(PublishProfile profile, string answer)
     {
-        var tags = SplitTags(answer);
+        var tags = ContainerProfile.SplitTags(answer);
         profile[ProfileProperties.PublishImageTag] = tags.Length == 1 ? tags[0] : null;
         profile[ProfileProperties.ContainerImageTags] = tags.Length > 1 ? string.Join(';', tags) : null;
     }

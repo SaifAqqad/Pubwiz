@@ -20,8 +20,11 @@ namespace Pubwiz.Tool.Wizard;
 /// The architecture to build for, e.g. <c>arm64</c> (<c>--arch</c>, a preset, or the confirm page); <c>null</c> for
 /// each target's default.
 /// </param>
+/// <param name="ContainerTags">
+/// The image tags of container profiles instead of their own (<c>--tag</c> or the confirm page); <c>null</c> keeps each profile's.
+/// </param>
 public sealed record PublishBatch(IReadOnlyList<PublishSelection> Selections, string? Configuration = null, int? Parallel = null, string? PresetFilePath = null,
-    PresetSource? Preset = null, PublishOs? Os = null, string? Architecture = null)
+    PresetSource? Preset = null, PublishOs? Os = null, string? Architecture = null, IReadOnlyList<string>? ContainerTags = null)
 {
     /// <summary>The step each selection is published in (1, 2, ... without gaps), in selection order.</summary>
     public IReadOnlyList<int> Steps => PublishOrder.ToSteps(Selections.Select(s => s.Order).ToList(), Parallel);

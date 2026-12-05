@@ -61,7 +61,32 @@ public sealed class ContainerPublishTests : IDisposable
         }
     }
 
-    private async Task<PublishJob> PublishAsync(params (string Name, string Value)[] properties)
+    [Fact]
+    public async Task SdkBuild_UsesTheOverridingTagsInsteadOfTheProfiles()
+    {
+        await SkipWithoutPodmanAsync();
+
+        try
+        {
+            // Visual Studio's single tag in the profile: the SDK would refuse it next to ContainerImageTags if it got through.
+            var job = await PublishAsync(["1.4.0", "stable"], (ProfileProperties.LocalRegistry, "Podman"), (ProfileProperties.PublishImageTag, "profile"));
+
+            Assert.Null(job.Error);
+            Assert.Equal($"{_repository}:1.4.0, {_repository}:stable", job.Destination);
+            Assert.True(await ImageExistsAsync($"{_repository}:1.4.0"));
+            Assert.True(await ImageExistsAsync($"{_repository}:stable"));
+            Assert.False(await ImageExistsAsync($"{_repository}:profile"));
+        }
+        finally
+        {
+            await _processRunner.RunAsync(new ProcessSpec("podman", ["rmi", "-f", $"{_repository}:1.4.0", $"{_repository}:stable", $"{_repository}:profile"]),
+                cancellationToken: TestContext.Current.CancellationToken);
+        }
+    }
+
+    private Task<PublishJob> PublishAsync(params (string Name, string Value)[] properties) => PublishAsync(containerTags: null, properties);
+
+    private async Task<PublishJob> PublishAsync(IReadOnlyList<string>? containerTags, params (string Name, string Value)[] properties)
     {
         var projectPath = Path.Combine(_temp.Path, "App", "App.csproj");
         if (!File.Exists(projectPath))
@@ -81,7 +106,7 @@ public sealed class ContainerPublishTests : IDisposable
         var saved = PublishProfileStore.Save(Path.GetDirectoryName(projectPath)!, profile);
         var project = new ProjectInfo { Name = "App", FilePath = projectPath, Kind = ProjectKind.Console, TargetFrameworks = ["net10.0"] };
         var runner = CreateRunner();
-        var job = runner.CreateJob(new PublishRequest(project, saved));
+        var job = runner.CreateJob(new PublishRequest(project, saved) { ContainerTags = containerTags });
         await runner.RunAsync([job], 1, TestContext.Current.CancellationToken);
         return job;
     }

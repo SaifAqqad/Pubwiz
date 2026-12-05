@@ -29,5 +29,6 @@ public sealed record PublishSelection(ProjectInfo Project, PublishProfile Profil
 /// <param name="Recent">The last publish from here, offered at the top of the first list; <c>null</c> for none.</param>
 /// <param name="Os">The OS to build for, from <c>--os</c>; <c>null</c> when it wasn't given.</param>
 /// <param name="Architecture">The architecture to build for, from <c>--arch</c> (or <c>--os linux-arm64</c>); <c>null</c> when it wasn't given.</param>
+/// <param name="ContainerTags">The image tags of container profiles, from <c>--tag</c>; <c>null</c> when it wasn't given.</param>
 public sealed record WizardOptions(string Path, bool IncludeAll, bool Confirm, GitStatus? Git = null, int? Parallel = null, RecentRun? Recent = null,
-    PublishOs? Os = null, string? Architecture = null);
+    PublishOs? Os = null, string? Architecture = null, IReadOnlyList<string>? ContainerTags = null);

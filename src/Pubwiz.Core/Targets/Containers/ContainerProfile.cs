@@ -88,6 +88,9 @@ public sealed partial record ContainerProfile(
     /// <summary>Registry rules for tags: up to 128 letters, digits, <c>_</c>, <c>.</c> and <c>-</c>, not starting with <c>.</c> or <c>-</c>.</summary>
     public static bool IsValidTag(string tag) => TagPattern().IsMatch(tag);
 
+    /// <summary>Tags as the user types them, comma separated, e.g. <c>1.4.0, latest</c>.</summary>
+    public static string[] SplitTags(string tags) => tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     /// <summary>
     /// <c>ContainerRegistry</c>, or Visual Studio's <c>RegistryUrl</c>, which older profiles write as a URL
     /// (<c>https://registry.hub.docker.com/contoso</c>): the scheme and trailing slash are dropped.

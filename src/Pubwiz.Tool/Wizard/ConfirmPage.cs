@@ -1,5 +1,7 @@
 using Pubwiz.Core.Infrastructure.Platform;
+using Pubwiz.Core.Profiles;
 using Pubwiz.Core.Publishing;
+using Pubwiz.Core.Targets.Containers;
 using Pubwiz.Tool.Rendering;
 
 namespace Pubwiz.Tool.Wizard;
@@ -8,13 +10,15 @@ namespace Pubwiz.Tool.Wizard;
 /// The last question before publishing, with the batch's steps. The order can be changed here, and a batch picked in
 /// the wizard can be saved as a preset (a single project's profile is saved from its profile list instead); a batch
 /// from a preset can save its new order back to the preset. The platform each project is built for is shown, and can
-/// be changed: the architecture, and the OS for projects whose target doesn't decide it (a folder, FTP).
+/// be changed: the architecture, and the OS for projects whose target doesn't decide it (a folder, FTP). So can the
+/// image tags of container profiles.
 /// </summary>
 public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, PublishRunner runner)
 {
     private const string OrderQuestion = "In what order?";
     private const string PlatformQuestion = "Build for";
     private const string ArchitectureQuestion = "Architecture";
+    private const string TagsQuestion = "Image tags";
 
     private enum Choice
     {
@@ -22,6 +26,7 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
         Publish,
         ChangeOrder,
         ChangePlatform,
+        ChangeTags,
         SaveAsPreset,
         SaveOrderToPreset,
         Cancel
@@ -39,6 +44,7 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
         }
 
         WritePlatform(batch);
+        WriteTags(batch);
 
         var canSavePreset = batch.PresetFilePath is not null && batch.Selections.Count > 1;
         var orderChanged = false;
@@ -54,6 +60,11 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
             if (CanChoosePlatform(batch))
             {
                 choices.Add(Choice.ChangePlatform);
+            }
+
+            if (HasContainers(batch))
+            {
+                choices.Add(Choice.ChangeTags);
             }
 
             if (canSavePreset)
@@ -78,6 +89,7 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
                     Choice.Publish => "Publish now",
                     Choice.ChangeOrder => "Change the order",
                     Choice.ChangePlatform => "Change the platform",
+                    Choice.ChangeTags => "Change the image tags",
                     Choice.SaveAsPreset => "Save this selection as a preset",
                     Choice.SaveOrderToPreset => $"Save the new order to preset '{batch.Preset!.Name.EscapeMarkup()}'",
                     _ => cancelLabel
@@ -110,6 +122,7 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
                     console.WriteLine();
                     WriteSummary(batch);
                     WritePlatform(batch);
+                    WriteTags(batch);
                     break;
 
                 case Choice.ChangePlatform:
@@ -124,6 +137,20 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
 
                     console.WriteLine();
                     WritePlatform(batch);
+                    break;
+
+                case Choice.ChangeTags:
+                    try
+                    {
+                        batch = ChooseTags(batch);
+                    }
+                    catch (PromptCancelledException)
+                    {
+                        // Esc keeps the tags as they were.
+                    }
+
+                    console.WriteLine();
+                    WriteTags(batch);
                     break;
 
                 case Choice.SaveAsPreset:
@@ -209,29 +236,69 @@ public sealed class ConfirmPage(IAnsiConsole console, PresetPage presets, Publis
     /// </code>
     /// Without project names when they're all built for the same; nothing when the platform applies to none of them.
     /// </summary>
-    private void WritePlatform(PublishBatch batch)
-    {
-        var groups = Resolve(batch)
-            .Where(p => p.Platform.DisplayName is not null)
-            .GroupBy(p => Describe(p.Platform))
-            .ToList();
+    private void WritePlatform(PublishBatch batch) => WriteGrouped("Platform", batch,
+        Resolve(batch).Where(p => p.Platform.DisplayName is not null).Select(p => (Describe(p.Platform), p.Selection.Project.Name)).ToList());
 
+    /// <summary>
+    /// The tags each container project's image gets: the ones chosen here or with <c>--tag</c>, or else its profile's.
+    /// <code>
+    ///   Tags: 1.4.0, latest
+    /// </code>
+    /// Nothing when the batch has no container profiles.
+    /// </summary>
+    private void WriteTags(PublishBatch batch) => WriteGrouped("Tags", batch, batch.Selections
+        .Where(s => IsContainer(s.Profile))
+        .Select(s => (Describe(batch.ContainerTags ?? ContainerProfile.Read(s.Profile, s.Project.Name).Tags), s.Project.Name))
+        .ToList());
+
+    /// <summary>e.g. "1.4.0, latest", as markup.</summary>
+    private static string Describe(IReadOnlyList<string> tags) => $"[{Widgets.PrimaryColorMarkup}]{string.Join(", ", tags).EscapeMarkup()}[/]";
+
+    /// <summary>
+    /// One line per value (markup), followed by its projects unless every project of the batch has the same:
+    /// <code>
+    ///   Platform: Windows x64 · Api, Web
+    ///             macOS arm64 (this machine) · Tool
+    /// </code>
+    /// Nothing when there are no values.
+    /// </summary>
+    private void WriteGrouped(string label, PublishBatch batch, IReadOnlyList<(string Value, string Project)> values)
+    {
+        var groups = values.GroupBy(v => v.Value).ToList();
         if (groups.Count == 0)
         {
             return;
         }
 
-        const string label = "  Platform: ";
+        var indent = new string(' ', label.Length + 4);
         var showProjects = groups.Count > 1 || groups[0].Count() < batch.Selections.Count;
         for (var i = 0; i < groups.Count; i++)
         {
-            var projects = showProjects ? $" [dim]· {string.Join(", ", groups[i].Select(p => p.Selection.Project.Name)).EscapeMarkup()}[/]" : string.Empty;
-            var prefix = i == 0 ? $"  [dim]{label.Trim()}[/] " : new string(' ', label.Length);
+            var projects = showProjects ? $" [dim]· {string.Join(", ", groups[i].Select(v => v.Project)).EscapeMarkup()}[/]" : string.Empty;
+            var prefix = i == 0 ? $"  [dim]{label}:[/] " : indent;
             console.MarkupLine($"{prefix}{groups[i].Key}{projects}");
         }
 
         console.WriteLine();
     }
+
+    /// <summary>
+    /// Asks for the image tags of the batch's container profiles; an empty answer goes back to each profile's tags.
+    /// </summary>
+    /// <exception cref="PromptCancelledException">Esc was pressed.</exception>
+    private PublishBatch ChooseTags(PublishBatch batch)
+    {
+        console.WriteLine();
+        var answer = console.AskOrCancel(TagsQuestion, hint: "comma separated, empty for each profile's", validate: ContainerProfilePage.ValidateTags, optional: true);
+        var tags = ContainerProfile.SplitTags(answer);
+        return batch with { ContainerTags = tags.Length > 0 ? tags : null };
+    }
+
+    /// <summary>Whether any project of the batch is published with a container profile, whose image tags can be changed here.</summary>
+    private bool HasContainers(PublishBatch batch) => batch.Selections.Any(s => IsContainer(s.Profile));
+
+    /// <summary>A container profile that a target publishes.</summary>
+    private bool IsContainer(PublishProfile profile) => ContainerProfile.IsContainerProfile(profile) && runner.FindTarget(profile) is not null;
 
     /// <summary>e.g. "Linux x64", "macOS arm64 (this machine)" or "linux-musl-x64 (profile)", as markup.</summary>
     private static string Describe(ResolvedPlatform platform)

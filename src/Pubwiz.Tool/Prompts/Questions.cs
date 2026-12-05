@@ -63,10 +63,11 @@ public static class Questions
     }
 
     /// <summary>Asks for text like <see cref="Ask"/>, but Esc throws <see cref="PromptCancelledException"/>, so it can be backed out of.</summary>
-    public static string AskOrCancel(this IAnsiConsole console, string question, string? hint = null, Func<string, string?>? validate = null)
+    /// <param name="optional">Allow an empty answer (returned as an empty string).</param>
+    public static string AskOrCancel(this IAnsiConsole console, string question, string? hint = null, Func<string, string?>? validate = null, bool optional = false)
     {
         var fullHint = hint is null ? "Esc to cancel" : $"{hint} · Esc to cancel";
-        return console.Prompt(new LinePrompt(Label(question, fullHint, defaultValue: null) + ":") { Validate = validate, AnswerStyle = AnswerStyle });
+        return console.Prompt(new LinePrompt(Label(question, fullHint, defaultValue: null) + ":") { Validate = validate, AnswerStyle = AnswerStyle, AllowEmpty = optional });
     }
 
     /// <summary>Asks a yes/no question, e.g. "Use passive mode? [Y/n]".</summary>
