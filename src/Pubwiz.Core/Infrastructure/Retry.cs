@@ -17,6 +17,9 @@ public sealed class Retry(params TimeSpan[] delays)
     /// <summary>For network calls: 4 attempts over about 15 seconds.</summary>
     public static Retry Network { get; } = new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8));
 
+    /// <summary>For a server that's restarting: 6 attempts over about a minute.</summary>
+    public static Retry Restart { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
+
     /// <summary>The same number of retries without waiting, for tests.</summary>
     internal static Retry Immediate(int count) => new(Enumerable.Repeat(TimeSpan.Zero, count).ToArray());
 

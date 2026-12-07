@@ -24,14 +24,15 @@ public sealed class AzureTargetTests : IDisposable
     private PublishRunner CreateRunner(AzCli? az = null)
     {
         var kudu = new KuduClient(new HttpClient(_kudu)) { PollInterval = TimeSpan.Zero };
-        var credentials = new KuduCredentialsProvider(az ?? new AzCli(new ProcessRunner()));
+        az ??= new AzCli(new ProcessRunner());
+        var credentials = new KuduCredentialsProvider(az);
         return new PublishRunner(
         [
             new FolderTarget(_dotnet),
             // No logins are saved, so the servers file is never created.
             new FileTransferTarget(_dotnet, new ServerCredentialStore(new MemorySecretStore(), Path.Combine(Path.GetTempPath(), $"pubwiz-{Guid.NewGuid():N}", "servers.json")), sftp: false),
             new AzureWebJobTarget(_dotnet, kudu, credentials),
-            new AzureAppServiceTarget(_dotnet, kudu, credentials)
+            new AzureAppServiceTarget(_dotnet, kudu, credentials, new AppServiceDotnetVersion(az))
         ]);
     }
 
@@ -127,7 +128,7 @@ public sealed class AzureTargetTests : IDisposable
         var job = await RunAsync(Profile("ZipDeploy", "https://contoso.scm.azurewebsites.net/"));
 
         Assert.Null(job.Error);
-        Assert.Equal(["Build and publish", "Package", "Deploy to App Service", "Done"], job.Steps.Select(s => s.Name));
+        Assert.Equal(["Build and publish", "Package", "Check .NET version", "Deploy to App Service", "Done"], job.Steps.Select(s => s.Name));
         Assert.Equal("https://contoso.azurewebsites.net", job.Destination);
         Assert.Equal("https://contoso.scm.azurewebsites.net/api/publish?type=zip", _kudu.Requests[0].Url.AbsoluteUri);
         Assert.StartsWith("Basic ", _kudu.Requests[0].Authorization);
@@ -145,6 +146,36 @@ public sealed class AzureTargetTests : IDisposable
 
         Assert.Null(job.Error);
         Assert.Equal("Bearer az-token", _kudu.Requests[0].Authorization);
+    }
+
+    [Fact]
+    public async Task AppServiceJob_SwitchesTheAppToTheProjectsDotnetVersionBeforeDeploying()
+    {
+        // The project is built for .NET 10, and the Linux app runs .NET 9.
+        _kudu.Respond(HttpStatusCode.Accepted, location: new Uri("/api/deployments/1", UriKind.Relative))
+            .Respond(HttpStatusCode.OK, """{"id":"1","status":4}""");
+        const string account = """{ "id": "sub-1", "name": "Contoso", "tenantId": "tenant-1", "isDefault": true }""";
+        const string appId = "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Web/sites/contoso";
+        var az = new FakeAzRunner()
+            .Answer("account show", account)
+            .Answer("account list", $"[{account}]")
+            .Answer($"rest --method get --url {appId}/config/web ", """{ "properties": { "linuxFxVersion": "DOTNETCORE|9.0" } }""")
+            .Answer($"rest --method get --url {appId} ", """{ "kind": "app,linux", "properties": {} }""")
+            .Answer("rest --method get --url /providers/Microsoft.Web/webAppStacks ", """
+                { "value": [ { "name": "dotnet", "properties": { "majorVersions": [ { "minorVersions": [
+                  { "displayText": ".NET 10 (LTS)", "stackSettings": { "linuxRuntimeSettings": { "runtimeVersion": "DOTNETCORE|10.0" } } },
+                  { "displayText": ".NET 9 (STS)", "stackSettings": { "linuxRuntimeSettings": { "runtimeVersion": "DOTNETCORE|9.0" } } } ] } ] } } ] }
+                """)
+            .Answer("rest --method patch ", string.Empty);
+        var profile = Profile("ZipDeploy", "https://contoso.scm.azurewebsites.net/");
+        profile[ProfileProperties.ResourceId] = appId;
+
+        var job = await RunAsync(profile, az: az.CreateAzCli());
+
+        Assert.Null(job.Error);
+        Assert.Equal("""{"properties":{"linuxFxVersion":"DOTNETCORE|10.0"}}""", Assert.Single(az.RequestBodies));
+        Assert.Contains(job.Log.Snapshot(), e => e.Step == "Check .NET version" && e.Text == "contoso now runs .NET 10 (LTS)");
+        Assert.Equal("https://contoso.scm.azurewebsites.net/api/publish?type=zip", _kudu.Requests[0].Url.AbsoluteUri);
     }
 
     [Fact]

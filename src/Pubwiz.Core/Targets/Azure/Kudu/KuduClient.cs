@@ -30,6 +30,9 @@ public sealed class KuduClient(HttpClient httpClient)
     /// <summary>How uploads are retried when Kudu is busy, restarting or can't be reached.</summary>
     internal Retry Retry { get; init; } = Retry.Network;
 
+    /// <summary>A client like this one that retries uploads with <paramref name="retry"/>, e.g. while the app restarts.</summary>
+    internal KuduClient WithRetry(Retry retry) => new(httpClient) { PollInterval = PollInterval, MaxWait = MaxWait, Retry = retry };
+
     /// <summary>
     /// Uploads a zip to <c>/api/publish?type=zip</c> (the "one deploy" API) and waits for the deployment to finish.
     /// </summary>

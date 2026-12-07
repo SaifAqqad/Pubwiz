@@ -49,6 +49,7 @@ public static class ServiceRegistration
         services.AddSingleton<KuduClient>();
         services.AddSingleton<KuduCredentialsProvider>();
         services.AddSingleton<AzurePublishingCredentials>();
+        services.AddSingleton<AppServiceDotnetVersion>();
         services.AddSingleton<StaticSitesClientDownloader>();
         services.AddSingleton<ContainerCli>();
         services.AddSingleton(sp => new MsDeployCli(sp.GetRequiredService<IProcessRunner>(), MsDeployLocator.Find()));

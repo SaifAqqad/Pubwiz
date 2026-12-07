@@ -40,6 +40,7 @@ It also:
 
 - saves a batch of projects as a preset in `pubwiz.json`, so a release is one command, on your machine or in CI
 - imports `.publishsettings` files from Azure and IIS
+- switches an Azure app to the .NET version your project is built for before deploying (e.g. .NET 10 to .NET 11), as Visual Studio does
 - runs commands over SSH before and after an SFTP upload, e.g. to restart a service
 - shows the git branch, the last commit and any commits you haven't pulled before you publish
 
@@ -260,6 +261,30 @@ They use the same login as the upload and run in the server's own shell: bash or
 Windows (whichever OpenSSH is set up with). `$(ProjectName)`, `$(Configuration)` and the other MSBuild variables are
 filled in first; anything else, like `$(whoami)`, is left for the shell. Their output goes to the log, and a non-zero
 exit code fails the publish. `sudo` can't ask for a password, so allow the command without one (`NOPASSWD` in sudoers).
+
+## Azure App Service .NET version
+
+Before deploying to an App Service app or Function App (or a deployment slot), Pubwiz makes sure it runs the .NET
+version the app is built for, as Visual Studio does. When a project moves to .NET 11 and the app still runs .NET 10,
+Pubwiz checks that Azure offers .NET 11 for that kind of app on its OS (the versions `az webapp list-runtimes` lists),
+switches the app to it, and then deploys. An app built for an older version than the Azure app runs is switched back the
+same way, since on Linux it wouldn't start otherwise. Only that one setting changes:
+
+| App | Setting | Example |
+|---|---|---|
+| Linux App Service app | `linuxFxVersion` | `DOTNETCORE\|10.0` → `DOTNETCORE\|11.0` |
+| Linux Function App | `linuxFxVersion` | `DOTNET-ISOLATED\|10.0` → `DOTNET-ISOLATED\|11.0` |
+| Windows app | `netFrameworkVersion` | `v10.0` → `v11.0` |
+
+The version is read from the published app's `.runtimeconfig.json`, and the switch is the "Check .NET version" step,
+right before "Deploy to App Service" (in a batch, it waits for the other projects like a deploy, since it restarts the
+app). It needs `az` signed in with permission to change the app's settings (e.g. Website Contributor). If Azure doesn't
+offer the version yet, or the switch fails, the publish stops before deploying, because the app wouldn't start: build
+for a version Azure offers, or publish self-contained.
+
+Self-contained apps (they bring their own runtime), apps that run a container or another language, Windows apps set to
+.NET Framework (`v4.0`), Flex Consumption Function Apps, and apps whose settings can't be read (e.g. `az` isn't signed
+in) are deployed as they are; the log says why.
 
 ## Azure Static Web Apps
 
