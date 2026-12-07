@@ -1,4 +1,5 @@
 using Pubwiz.Core.Dotnet;
+using Pubwiz.Core.Infrastructure;
 using Pubwiz.Core.Profiles;
 using Pubwiz.Core.Publishing;
 using Pubwiz.Core.Publishing.Steps;
@@ -11,9 +12,10 @@ namespace Pubwiz.Core.Targets.Azure;
 /// </summary>
 /// <remarks>
 /// Also handles Web Deploy profiles of App Service apps (e.g. imported .publishsettings): their SCM site and
-/// publishing credentials accept zip deploys too, which works on every OS, unlike msdeploy.
+/// publishing credentials accept zip deploys too, which works on every OS, unlike msdeploy. Before deploying, the Azure
+/// app is switched to the .NET version the app is built for when it runs another one (see <see cref="AppServiceDotnetVersion"/>).
 /// </remarks>
-public sealed class AzureAppServiceTarget(DotnetCli dotnet, KuduClient kudu, KuduCredentialsProvider credentials) : IPublishTarget
+public sealed class AzureAppServiceTarget(DotnetCli dotnet, KuduClient kudu, KuduCredentialsProvider credentials, AppServiceDotnetVersion dotnetVersion) : IPublishTarget
 {
     public PublishTargetType Type => PublishTargetType.AzureAppService;
 
@@ -26,17 +28,21 @@ public sealed class AzureAppServiceTarget(DotnetCli dotnet, KuduClient kudu, Kud
     public IReadOnlyList<PublishStep> CreateSteps(PublishRequest request)
     {
         var zipPath = StagingPublish.GetStagingDirectory(request) + ".zip";
+        var checkDotnetVersion = dotnetVersion.CreateStep();
         return
         [
             StagingPublish.CreateStep(dotnet, request),
             new PackageZipStep(zipPath),
-            new ZipDeployStep(kudu, credentials, AzureProfile.GetScmUrl(request.Profile)),
+            checkDotnetVersion,
+            new ZipDeployStep(kudu, credentials, AzureProfile.GetScmUrl(request.Profile), checkDotnetVersion),
             new SetDestinationStep(AzureProfile.GetSiteUrl(request.Profile))
         ];
     }
 
     /// <summary>Uploads the package and waits until Kudu has deployed it.</summary>
-    private sealed class ZipDeployStep(KuduClient kudu, KuduCredentialsProvider credentialsProvider, Uri scmUrl) : PublishStep("Deploy to App Service")
+    /// <param name="checkDotnetVersion">The step before, which may have switched the app to another .NET version.</param>
+    private sealed class ZipDeployStep(KuduClient kudu, KuduCredentialsProvider credentialsProvider, Uri scmUrl, CheckDotnetVersionStep checkDotnetVersion)
+        : PublishStep("Deploy to App Service")
     {
         public override bool IsDeploy => true;
 
@@ -44,10 +50,13 @@ public sealed class AzureAppServiceTarget(DotnetCli dotnet, KuduClient kudu, Kud
         {
             var credentials = await credentialsProvider.GetAsync(context, cancellationToken);
 
+            // Switching the .NET version restarts the app and its Kudu site, so the upload waits longer for Kudu to be back.
+            var client = checkDotnetVersion.SwitchedTo is null ? kudu : kudu.WithRetry(Retry.Restart);
+
             context.ReportDetail($"uploading to {scmUrl.Host}");
             try
             {
-                var deployment = await kudu.PublishZipAsync(scmUrl, context.PackagePath!, credentials,
+                var deployment = await client.PublishZipAsync(scmUrl, context.PackagePath!, credentials,
                     onUploadProgress: progress => context.ReportProgress(progress),
                     onStatus: status =>
                     {

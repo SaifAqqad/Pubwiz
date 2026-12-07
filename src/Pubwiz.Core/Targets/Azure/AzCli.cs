@@ -345,6 +345,90 @@ public sealed class AzCli(IProcessRunner processRunner)
     }
 
     /// <summary>
+    /// What kind of app an App Service app or Function App (or one of its slots) is, and the settings that decide which
+    /// .NET it runs (<c>linuxFxVersion</c>, <c>netFrameworkVersion</c>).
+    /// </summary>
+    public async Task<AzureAppRuntime> GetAppRuntimeAsync(AzureAppReference app, CancellationToken cancellationToken = default)
+    {
+        var resourceId = await GetResourceIdAsync(app, cancellationToken);
+        var site = await RestGetAsync<AppServiceRest.Site>(resourceId, [], "app", cancellationToken);
+        var config = await RestGetAsync<AppServiceRest.SiteConfigResource>(AppServiceRest.ConfigUrl(resourceId), [], "app settings", cancellationToken);
+
+        return new AzureAppRuntime(site.Kind ?? string.Empty, config.Properties?.LinuxFxVersion, config.Properties?.NetFrameworkVersion,
+            IsFlexConsumption: site.Properties?.FunctionAppConfig is { ValueKind: JsonValueKind.Object });
+    }
+
+    /// <summary>
+    /// The runtime versions Azure offers for App Service apps or Function Apps on one OS (every language), as
+    /// <c>az webapp list-runtimes</c> and <c>az functionapp list-runtimes</c> read them.
+    /// </summary>
+    /// <param name="functionApps">Function Apps' versions, else App Service apps'.</param>
+    /// <param name="linux">Linux's versions, else Windows'.</param>
+    /// <param name="cancellationToken">Cancels the az command.</param>
+    public async Task<IReadOnlyList<AzureRuntimeStack>> ListRuntimeStacksAsync(bool functionApps, bool linux, CancellationToken cancellationToken = default)
+    {
+        var url = functionApps ? AppServiceRest.FunctionAppStacksUrl : AppServiceRest.WebAppStacksUrl;
+        var stacks = await RestGetAsync<AppServiceRest.StackCollection>(url, [$"stackOsType={(linux ? "Linux" : "Windows")}"], "runtime versions", cancellationToken);
+        return AppServiceRest.GetRuntimeVersions(stacks, linux, DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>
+    /// Sets the runtime an app or slot runs: its <c>linuxFxVersion</c> on Linux (e.g. <c>DOTNETCORE|11.0</c>), or its
+    /// <c>netFrameworkVersion</c> on Windows (e.g. <c>v11.0</c>). Nothing else in its config changes. The app restarts.
+    /// </summary>
+    /// <param name="app">The app, with its slot (<c>null</c> for production).</param>
+    /// <param name="linux">Whether the app runs on Linux.</param>
+    /// <param name="runtimeVersion">An <see cref="AzureRuntimeStack.RuntimeVersion"/>.</param>
+    /// <param name="onRetry">Called when az is run again because it failed for a passing reason.</param>
+    /// <param name="cancellationToken">Cancels the az command.</param>
+    public async Task SetAppRuntimeAsync(AzureAppReference app, bool linux, string runtimeVersion, Action<RetryAttempt>? onRetry = null, CancellationToken cancellationToken = default)
+    {
+        var resourceId = await GetResourceIdAsync(app, cancellationToken);
+        var patch = new AppServiceRest.SiteConfigPatch(new AppServiceRest.SiteConfigPatchProperties(
+            LinuxFxVersion: linux ? runtimeVersion : null,
+            NetFrameworkVersion: linux ? null : runtimeVersion));
+
+        // The body goes in a file, like the Resource Graph query's: cmd.exe would take the | of DOTNETCORE|11.0 for a pipe.
+        var bodyPath = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(bodyPath, JsonSerializer.Serialize(patch), cancellationToken);
+            var result = await RunDeployAsync(
+                ["rest", "--method", "patch", "--url", AppServiceRest.ConfigUrl(resourceId), "--url-parameters", $"api-version={AppServiceRest.ApiVersion}",
+                    "--body", $"@{bodyPath}", "-o", "none"],
+                cancellationToken, onRetry);
+            EnsureSucceeded(result, "az rest (app settings)");
+        }
+        finally
+        {
+            File.Delete(bodyPath);
+        }
+    }
+
+    /// <summary>The app's resource ID, in the active subscription when the reference names none.</summary>
+    private async Task<string> GetResourceIdAsync(AzureAppReference app, CancellationToken cancellationToken)
+    {
+        var subscriptionId = app.SubscriptionId
+            ?? (await GetCurrentAccountAsync(cancellationToken))?.Id
+            ?? throw new AzCliException("az isn't signed in (run 'az login')");
+        return AzureResourceIds.WebApp(subscriptionId, app.ResourceGroup, app.Name, app.Slot);
+    }
+
+    /// <summary>Reads an App Service (Microsoft.Web) resource with <c>az rest</c> (see <see cref="AppServiceRest"/>).</summary>
+    /// <param name="url">A resource ID or provider path, without a host.</param>
+    /// <param name="parameters">Query parameters besides the API version, e.g. <c>stackOsType=Linux</c>.</param>
+    /// <param name="what">What's read, for errors, e.g. "app settings".</param>
+    /// <param name="cancellationToken">Cancels the az command.</param>
+    private async Task<T> RestGetAsync<T>(string url, IReadOnlyList<string> parameters, string what, CancellationToken cancellationToken)
+    {
+        var result = await RunAsync(
+            ["rest", "--method", "get", "--url", url, "--url-parameters", $"api-version={AppServiceRest.ApiVersion}", .. parameters, "-o", "json"],
+            cancellationToken);
+        EnsureSucceeded(result, $"az rest ({what})");
+        return Deserialize<T>(result.Output) ?? throw new AzCliException($"Azure returned no {what}.");
+    }
+
+    /// <summary>
     /// An Entra ID access token for Azure Resource Manager, which Kudu also accepts. Jobs that need one at about the
     /// same time share it.
     /// </summary>

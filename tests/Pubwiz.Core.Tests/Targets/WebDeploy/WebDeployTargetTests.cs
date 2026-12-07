@@ -43,8 +43,8 @@ public sealed class WebDeployTargetTests : IDisposable
     [Fact]
     public void FindTarget_LeavesAzureWebDeployProfilesToKudu()
     {
-        var credentials = new KuduCredentialsProvider(new AzCli(new ProcessRunner()));
-        var runner = new PublishRunner([new AzureAppServiceTarget(Dotnet, new KuduClient(new HttpClient()), credentials), Target(installed: true)]);
+        var az = new AzCli(new ProcessRunner());
+        var runner = new PublishRunner([new AzureAppServiceTarget(Dotnet, new KuduClient(new HttpClient()), new KuduCredentialsProvider(az), new AppServiceDotnetVersion(az)), Target(installed: true)]);
 
         Assert.Equal(PublishTargetType.WebDeploy, runner.FindTarget(Profile())?.Type);
         Assert.Equal(PublishTargetType.AzureAppService, runner.FindTarget(Profile("contoso.scm.azurewebsites.net:443"))?.Type);

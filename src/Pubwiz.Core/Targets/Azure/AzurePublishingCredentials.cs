@@ -25,15 +25,13 @@ public abstract record AzureCredentialsResult
 /// from Azure, with the signed-in <c>az</c>, so it doesn't have to be typed or stored.
 /// </summary>
 /// <remarks>
-/// The app is found from the profile's resource ID (Visual Studio profiles), the Pubwiz Azure properties, or else by
-/// matching its SCM host against the apps in the active subscription, then the others (e.g. imported .publishsettings;
-/// a deployment slot's are matched by the site name they give it, see <see cref="AzureProfile.GetSlotSiteName"/>).
-/// Only a password for the profile's own user name is used, so user-level deployment credentials are still asked for.
-/// When the app has basic authentication turned off, no password works, so the az sign-in is used instead.
+/// The app is found with <see cref="AzureAppLocator"/> (from the profile's resource ID, or by its SCM host for imported
+/// .publishsettings). Only a password for the profile's own user name is used, so user-level deployment credentials are
+/// still asked for. When the app has basic authentication turned off, no password works, so the az sign-in is used instead.
 /// </remarks>
 public sealed class AzurePublishingCredentials(AzCli az)
 {
-    private Task<IReadOnlyList<AzureSubscription>?>? _subscriptions;
+    private readonly AzureAppLocator _locator = new(az);
 
     /// <summary><c>true</c> for Azure App Service profiles that sign in with a publishing user name and password.</summary>
     public static bool Applies(PublishProfile profile) => AzureProfile.IsAppService(profile) && !AzureProfile.UsesAzCli(profile);
@@ -46,47 +44,28 @@ public sealed class AzurePublishingCredentials(AzCli az)
             return new AzureCredentialsResult.NotFound("it isn't an Azure App Service profile with a user name");
         }
 
-        if (!az.IsInstalled)
+        var lookup = await _locator.FindAsync(profile, cancellationToken);
+        if (lookup is AzureAppLookup.NotFound notFound)
         {
-            return new AzureCredentialsResult.NotFound("the Azure CLI (az) isn't installed");
+            return new AzureCredentialsResult.NotFound(notFound.Reason);
         }
 
+        var app = ((AzureAppLookup.Found)lookup).App;
         try
         {
-            // A failed (or cancelled) list isn't kept, so the next profile asks again.
-            if (_subscriptions is { IsCompleted: true, IsCompletedSuccessfully: false })
-            {
-                _subscriptions = null;
-            }
-
-            if (await (_subscriptions ??= ListSubscriptionsAsync(cancellationToken)) is not { } subscriptions)
-            {
-                return new AzureCredentialsResult.NotFound("az isn't signed in (run 'az login')");
-            }
-
-            if (await FindAppAsync(profile, subscriptions, cancellationToken) is not { } app)
-            {
-                return new AzureCredentialsResult.NotFound($"no app with the Kudu site {AzureProfile.GetScmUrl(profile).Host} was found in your subscriptions");
-            }
-
-            var appName = app.Slot is null ? app.Name : $"{app.Name}/{app.Slot}";
             if (!await IsBasicAuthAllowedAsync(app, cancellationToken))
             {
-                return new AzureCredentialsResult.UseAzSignIn(appName);
+                return new AzureCredentialsResult.UseAzSignIn(app.DisplayName);
             }
 
             var profiles = await az.ListPublishingProfilesAsync(app, cancellationToken);
             return PickPassword(profiles, profile[ProfileProperties.UserName]) is { } password
-                ? new AzureCredentialsResult.Found(password, appName)
-                : new AzureCredentialsResult.NotFound($"{appName} has no publishing credentials for {profile[ProfileProperties.UserName]}");
+                ? new AzureCredentialsResult.Found(password, app.DisplayName)
+                : new AzureCredentialsResult.NotFound($"{app.DisplayName} has no publishing credentials for {profile[ProfileProperties.UserName]}");
         }
         catch (AzCliException ex)
         {
-            return new AzureCredentialsResult.NotFound(FirstLine(ex.Message));
-        }
-        catch (ArgumentException ex)
-        {
-            return new AzureCredentialsResult.NotFound(ex.Message);
+            return new AzureCredentialsResult.NotFound(AzureAppLocator.FirstLine(ex.Message));
         }
     }
 
@@ -109,53 +88,4 @@ public sealed class AzurePublishingCredentials(AzCli az)
             return true;
         }
     }
-
-    /// <returns>The subscriptions, or <c>null</c> when az isn't signed in.</returns>
-    private async Task<IReadOnlyList<AzureSubscription>?> ListSubscriptionsAsync(CancellationToken cancellationToken)
-    {
-        if (await az.GetCurrentAccountAsync(cancellationToken) is null)
-        {
-            return null;
-        }
-
-        // The active one first, so the common case needs one app list.
-        return (await az.ListSubscriptionsAsync(cancellationToken)).OrderByDescending(s => s.IsDefault).ToList();
-    }
-
-    private async Task<AzureAppReference?> FindAppAsync(PublishProfile profile, IReadOnlyList<AzureSubscription> subscriptions, CancellationToken cancellationToken)
-    {
-        if (AzureAppReference.TryParseResourceId(profile[ProfileProperties.ResourceId]) is { } fromResourceId)
-        {
-            return fromResourceId;
-        }
-
-        if (profile[ProfileProperties.PubwizAzureAppName] is { } name && profile[ProfileProperties.PubwizAzureResourceGroup] is { } group)
-        {
-            return new AzureAppReference(profile[ProfileProperties.PubwizAzureSubscriptionId], group, name);
-        }
-
-        var scmHost = AzureProfile.GetScmUrl(profile).Host;
-        var slotSite = AzureProfile.GetSlotSiteName(profile);
-
-        // Imported .publishsettings: find the app with the same Kudu site.
-        foreach (var subscription in subscriptions)
-        {
-            var apps = await az.ListWebAppsAsync(subscription.Id, cancellationToken);
-            if (apps.FirstOrDefault(a => string.Equals(a.ScmUrl.Host, scmHost, StringComparison.OrdinalIgnoreCase)) is { } match)
-            {
-                return new AzureAppReference(subscription.Id, match.ResourceGroup, match.Name);
-            }
-
-            // Slots aren't in the list of apps, so a slot is found through its app's name.
-            if (slotSite is { } site && apps.FirstOrDefault(a => string.Equals(a.Name, site.App, StringComparison.OrdinalIgnoreCase)) is { } app)
-            {
-                return new AzureAppReference(subscription.Id, app.ResourceGroup, app.Name, site.Slot);
-            }
-        }
-
-        return null;
-    }
-
-    private static string FirstLine(string text) =>
-        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? text;
 }
