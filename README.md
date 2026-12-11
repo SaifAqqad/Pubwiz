@@ -272,15 +272,15 @@ same way, since on Linux it wouldn't start otherwise. Only that one setting chan
 
 | App | Setting | Example |
 |---|---|---|
-| Linux App Service app | `linuxFxVersion` | `DOTNETCORE\|10.0` → `DOTNETCORE\|11.0` |
+| Linux App Service app | `linuxFxVersion` | `DOTNETCORE\|10.0` → `dotnet\|11` (Azure's name for .NET 11 and later) |
 | Linux Function App | `linuxFxVersion` | `DOTNET-ISOLATED\|10.0` → `DOTNET-ISOLATED\|11.0` |
 | Windows app | `netFrameworkVersion` | `v10.0` → `v11.0` |
 
 The version is read from the published app's `.runtimeconfig.json`, and the switch is the "Check .NET version" step,
 right before "Deploy to App Service" (in a batch, it waits for the other projects like a deploy, since it restarts the
 app). It needs `az` signed in with permission to change the app's settings (e.g. Website Contributor). If Azure doesn't
-offer the version yet, or the switch fails, the publish stops before deploying, because the app wouldn't start: build
-for a version Azure offers, or publish self-contained.
+offer the version yet (the error lists the versions it offers), or the switch fails, the publish stops before deploying,
+because the app wouldn't start: build for a version Azure offers, or publish self-contained.
 
 Self-contained apps (they bring their own runtime), apps that run a container or another language, Windows apps set to
 .NET Framework (`v4.0`), Flex Consumption Function Apps, and apps whose settings can't be read (e.g. `az` isn't signed

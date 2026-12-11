@@ -16,7 +16,8 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
 
     /// <summary>
     /// What <c>GET /providers/Microsoft.Web/webAppStacks</c> returns (trimmed): .NET 11, 10, a hidden .NET 12, an
-    /// end-of-life .NET 6, ASP.NET 4.8, and Node.
+    /// end-of-life .NET 6, ASP.NET 4.8, and Node. Like Azure, it lists .NET 11 on Linux as <c>dotnet|11</c>, not
+    /// <c>DOTNETCORE|11.0</c>.
     /// </summary>
     private const string WebAppStacks = """
         {
@@ -30,7 +31,7 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
                       "linuxRuntimeSettings": { "runtimeVersion": "DOTNETCORE|12.0", "isHidden": true, "isPreview": true },
                       "windowsRuntimeSettings": { "runtimeVersion": "v12.0", "isHidden": true, "isPreview": true } } } ] },
                   { "displayText": ".NET 11", "value": "11", "minorVersions": [ { "displayText": ".NET 11 (STS)", "value": "11", "stackSettings": {
-                      "linuxRuntimeSettings": { "runtimeVersion": "DOTNETCORE|11.0", "endOfLifeDate": "2028-11-14T00:00:00Z" },
+                      "linuxRuntimeSettings": { "runtimeVersion": "dotnet|11", "endOfLifeDate": "2028-11-14T00:00:00Z" },
                       "windowsRuntimeSettings": { "runtimeVersion": "v11.0", "endOfLifeDate": "2028-11-14T00:00:00Z" } } } ] },
                   { "displayText": ".NET 10", "value": "10", "minorVersions": [ { "displayText": ".NET 10 (LTS)", "value": "10", "stackSettings": {
                       "linuxRuntimeSettings": { "runtimeVersion": "DOTNETCORE|10.0", "endOfLifeDate": "2028-11-14T00:00:00Z" },
@@ -84,11 +85,11 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
 
         var (step, job) = await RunAsync(az, Framework("11.0.0"));
 
-        Assert.Equal("DOTNETCORE|11.0", step.SwitchedTo?.RuntimeVersion);
+        Assert.Equal("dotnet|11", step.SwitchedTo?.RuntimeVersion);
         Assert.Contains(az.Commands, c => c.StartsWith("rest --method get --url /providers/Microsoft.Web/webAppStacks", StringComparison.Ordinal)
                                           && c.Contains("stackOsType=Linux"));
         Assert.Contains(az.Commands, c => c.StartsWith($"rest --method patch --url {AppId}/config/web ", StringComparison.Ordinal));
-        Assert.Equal("""{"properties":{"linuxFxVersion":"DOTNETCORE|11.0"}}""", Assert.Single(az.RequestBodies));
+        Assert.Equal("""{"properties":{"linuxFxVersion":"dotnet|11"}}""", Assert.Single(az.RequestBodies));
         Assert.Contains(job.Log.Snapshot(), e => e.Text == "contoso now runs .NET 11 (STS)");
     }
 
@@ -96,23 +97,37 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
     public async Task LinuxApp_OnANewerDotnet_IsSwitchedBack()
     {
         // An app built for .NET 10 doesn't start on the .NET 11 image either.
-        var az = Az("app,linux", linuxFxVersion: "DOTNETCORE|11.0");
+        var az = Az("app,linux", linuxFxVersion: "dotnet|11");
 
         var (step, _) = await RunAsync(az, Framework("10.0.0"));
 
         Assert.Equal("DOTNETCORE|10.0", step.SwitchedTo?.RuntimeVersion);
     }
 
+    [Theory]
+    [InlineData("DOTNETCORE|11.0", "11.0.0")]
+    [InlineData("DOTNET|10.0", "10.0.0")]
+    public async Task LinuxApp_DotnetcoreAndDotnet_AreTheSameRuntime(string linuxFxVersion, string appVersion)
+    {
+        // App Service names .NET 11 dotnet|11 and earlier versions DOTNETCORE|x.0, so either one runs the app's version.
+        var az = Az("app,linux", linuxFxVersion: linuxFxVersion);
+
+        var (step, _) = await RunAsync(az, Framework(appVersion));
+
+        Assert.Null(step.SwitchedTo);
+        Assert.DoesNotContain(az.Commands, c => c.StartsWith("rest --method patch", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task App_OnTheSameDotnet_IsLeftAlone()
     {
-        var az = Az("app,linux", linuxFxVersion: "DOTNETCORE|11.0");
+        var az = Az("app,linux", linuxFxVersion: "dotnet|11");
 
         var (step, job) = await RunAsync(az, Framework("11.0.0"));
 
         Assert.Null(step.SwitchedTo);
         Assert.DoesNotContain(az.Commands, c => c.Contains("Stacks", StringComparison.Ordinal) || c.StartsWith("rest --method patch", StringComparison.Ordinal));
-        Assert.Contains(job.Log.Snapshot(), e => e.Text == "contoso runs .NET 11 (DOTNETCORE|11.0), like the app");
+        Assert.Contains(job.Log.Snapshot(), e => e.Text == "contoso runs .NET 11 (dotnet|11), like the app");
     }
 
     [Fact]
@@ -151,9 +166,9 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
     }
 
     [Theory]
-    [InlineData("12.0.0", "app,linux", "DOTNETCORE|11.0", null, "contoso runs .NET 11, but the app is built for .NET 12, which Azure App Service doesn't offer on Linux yet.")]
-    [InlineData("6.0.0", "app", null, "v10.0", "contoso runs .NET 10, but the app is built for .NET 6, which Azure App Service doesn't offer on Windows.")]
-    [InlineData("11.0.0", "functionapp,linux", "DOTNET|8.0", null, "contoso runs .NET 8, but the app is built for .NET 11, which Azure Functions doesn't offer on Linux yet.")]
+    [InlineData("12.0.0", "app,linux", "DOTNETCORE|10.0", null, "contoso runs .NET 10, but the app is built for .NET 12, which Azure App Service doesn't offer on Linux yet (it offers .NET 11, 10).")]
+    [InlineData("6.0.0", "app", null, "v10.0", "contoso runs .NET 10, but the app is built for .NET 6, which Azure App Service doesn't offer on Windows (it offers .NET 11, 10).")]
+    [InlineData("11.0.0", "functionapp,linux", "DOTNET|8.0", null, "contoso runs .NET 8, but the app is built for .NET 11, which Azure Functions doesn't offer on Linux yet (it offers .NET 8).")]
     public async Task VersionsAzureDoesntOffer_StopTheDeploy(string appVersion, string kind, string? linuxFxVersion, string? netFrameworkVersion, string expected)
     {
         // Hidden (12), deprecated or end-of-life (6) versions aren't offered, nor in-process Function Apps on .NET 11.
@@ -254,6 +269,7 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
     [InlineData("DOTNETCORE|10.0", true, "DOTNETCORE", 10)]
     [InlineData("dotnet-isolated|11.0", true, "dotnet-isolated", 11)]
     [InlineData("DOTNET|8.0", true, "DOTNET", 8)]
+    [InlineData("dotnet|11", true, "dotnet", 11)]
     [InlineData("DOTNETCORE|LTS", true, "DOTNETCORE", null)]
     [InlineData("v10.0", false, "v", 10)]
     [InlineData("v5.0", false, "v", 5)]
@@ -285,7 +301,7 @@ public sealed class AppServiceDotnetVersionTests : IDisposable
         var linux = AppServiceRest.GetRuntimeVersions(stacks, linux: true, now);
         var windows = AppServiceRest.GetRuntimeVersions(stacks, linux: false, now);
 
-        Assert.Equal(["DOTNETCORE|11.0", "DOTNETCORE|10.0", "NODE|22-lts"], linux.Where(s => s.IsSupported).Select(s => s.RuntimeVersion));
+        Assert.Equal(["dotnet|11", "DOTNETCORE|10.0", "NODE|22-lts"], linux.Where(s => s.IsSupported).Select(s => s.RuntimeVersion));
         Assert.Equal(["DOTNETCORE|12.0", "DOTNETCORE|6.0"], linux.Where(s => !s.IsSupported).Select(s => s.RuntimeVersion));
         Assert.Equal(["v11.0", "v10.0", "v4.0", "~22"], windows.Where(s => s.IsSupported).Select(s => s.RuntimeVersion));
         Assert.Equal(".NET 11 (STS)", linux[1].DisplayText);
