@@ -109,11 +109,13 @@ public sealed class AppServiceDotnetVersion(AzCli az)
             throw new PublishStepException($"{mismatch}, and the .NET versions {service} offers couldn't be read ({AzureAppLocator.FirstLine(ex.Message)}).", ex);
         }
 
-        if (current.FindOffered(offered, app.MajorVersion) is not { } target)
+        if (current.FindOffered(offered, app.MajorVersion, runtime.IsFunctionApp) is not { } target)
         {
             var yet = current.MajorVersion < app.MajorVersion ? " yet" : string.Empty;
+            var others = current.FindOfferedVersions(offered, runtime.IsFunctionApp);
+            var offers = others.Count > 0 ? $" (it offers .NET {string.Join(", ", others)})" : string.Empty;
             throw new PublishStepException(
-                $"{mismatch}, which {service} doesn't offer on {(runtime.IsLinux ? "Linux" : "Windows")}{yet}. " +
+                $"{mismatch}, which {service} doesn't offer on {(runtime.IsLinux ? "Linux" : "Windows")}{yet}{offers}. " +
                 "Build the app for a .NET version it offers, or publish it self-contained.");
         }
 
@@ -181,7 +183,10 @@ internal sealed class CheckDotnetVersionStep(AppServiceDotnetVersion dotnetVersi
 /// <param name="MajorVersion">e.g. <c>10</c>; <c>null</c> for values without a version number (e.g. <c>DOTNETCORE|LTS</c>).</param>
 internal sealed record DotnetVersionSetting(string Value, bool IsLinux, string Family, int? MajorVersion)
 {
-    /// <summary>The Linux stacks that run .NET: App Service's, and Function Apps' isolated worker and in-process ones.</summary>
+    /// <summary>
+    /// The Linux stacks that run .NET: App Service's (<c>DOTNETCORE</c>, and <c>dotnet</c> from .NET 11), and Function
+    /// Apps' isolated worker (<c>DOTNET-ISOLATED</c>) and in-process (<c>DOTNET</c>) ones.
+    /// </summary>
     private static readonly string[] LinuxFamilies = ["DOTNETCORE", "DOTNET-ISOLATED", "DOTNET"];
 
     /// <summary>
@@ -231,10 +236,36 @@ internal sealed record DotnetVersionSetting(string Value, bool IsLinux, string F
     /// The version of the same kind (e.g. another <c>DOTNET-ISOLATED</c> one for an isolated worker Function App) that
     /// Azure offers for <paramref name="majorVersion"/>.
     /// </summary>
+    /// <param name="offered">The versions Azure offers for the app's kind and OS.</param>
+    /// <param name="majorVersion">The .NET version the app is built for.</param>
+    /// <param name="functionApp">Whether it's a Function App, where <c>DOTNET</c> is the in-process model.</param>
     /// <returns>The version, or <c>null</c> when Azure doesn't offer it.</returns>
-    public AzureRuntimeStack? FindOffered(IEnumerable<AzureRuntimeStack> offered, int majorVersion) => offered.FirstOrDefault(stack =>
-        stack.IsSupported
-        && TryParse(stack.RuntimeVersion, IsLinux) is { } version
-        && string.Equals(version.Family, Family, StringComparison.OrdinalIgnoreCase)
-        && version.MajorVersion == majorVersion);
+    public AzureRuntimeStack? FindOffered(IEnumerable<AzureRuntimeStack> offered, int majorVersion, bool functionApp) =>
+        offered.FirstOrDefault(stack => OfferedVersionOfTheSameKind(stack, functionApp) is { } version && version.MajorVersion == majorVersion);
+
+    /// <summary>The .NET versions of the same kind that Azure offers, newest first, e.g. for an error.</summary>
+    public IReadOnlyList<int> FindOfferedVersions(IEnumerable<AzureRuntimeStack> offered, bool functionApp) => offered
+        .Select(stack => OfferedVersionOfTheSameKind(stack, functionApp)?.MajorVersion)
+        .OfType<int>()
+        .Distinct()
+        .OrderDescending()
+        .ToList();
+
+    /// <returns>The version of an offered stack, when Azure offers it and it's of the same kind as this setting.</returns>
+    private DotnetVersionSetting? OfferedVersionOfTheSameKind(AzureRuntimeStack stack, bool functionApp) =>
+        stack.IsSupported && TryParse(stack.RuntimeVersion, IsLinux) is { } version && IsSameKind(Family, version.Family, functionApp)
+            ? version
+            : null;
+
+    /// <summary>
+    /// Whether two families name the same runtime. App Service lists .NET 11 and later on Linux as <c>dotnet|11</c>
+    /// rather than <c>DOTNETCORE|11.0</c>, so both are App Service's .NET; for Function Apps, <c>DOTNET</c> is the
+    /// in-process model and <c>DOTNET-ISOLATED</c> the isolated worker one.
+    /// </summary>
+    private static bool IsSameKind(string family, string other, bool functionApp) =>
+        string.Equals(family, other, StringComparison.OrdinalIgnoreCase)
+        || !functionApp && IsAppServiceDotnet(family) && IsAppServiceDotnet(other);
+
+    private static bool IsAppServiceDotnet(string family) =>
+        family.Equals("DOTNETCORE", StringComparison.OrdinalIgnoreCase) || family.Equals("DOTNET", StringComparison.OrdinalIgnoreCase);
 }
