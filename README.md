@@ -72,7 +72,7 @@ dotnet pubwiz
 
 <p align="center"><img src="assets/screenshots/select-projects.png" alt="Three projects selected and moved to the Selected section above the rest of the list"></p>
 
-**2. Pick a profile for each one**, or create one. New profiles start from a target, grouped by where the app is going:
+**2. Pick a profile for each one**, or create one. Press <kbd>→</kbd> on a profile for its options: **Edit name** or **Delete**. New profiles start from a target, grouped by where the app is going:
 
 <p align="center"><img src="assets/screenshots/choose-target.png" alt="Choosing a publish target, grouped into Local, Servers, Azure and Containers" width="820"></p>
 

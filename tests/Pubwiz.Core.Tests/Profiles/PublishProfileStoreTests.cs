@@ -39,6 +39,55 @@ public sealed class PublishProfileStoreTests : IDisposable
         Assert.Empty(PublishProfileStore.List(_temp.Path));
     }
 
+    [Fact]
+    public void Rename_MovesTheProfileAndItsUserFile()
+    {
+        var profile = new PublishProfile("Staging");
+        profile[ProfileProperties.WebPublishMethod] = "ZipDeploy";
+        var saved = PublishProfileStore.Save(_temp.Path, profile);
+        File.WriteAllText(saved.FilePath + ".user", "<Project />");
+
+        var renamed = PublishProfileStore.Rename(saved, "Pre/production");
+
+        var folder = PublishProfileStore.GetProfilesFolder(_temp.Path);
+        Assert.Equal("Pre_production", renamed.Name);
+        Assert.Equal(Path.Combine(folder, "Pre_production.pubxml"), renamed.FilePath);
+        Assert.Equal(["Pre_production.pubxml", "Pre_production.pubxml.user"], Directory.GetFiles(folder).Select(Path.GetFileName).Order());
+        Assert.Equal(PublishMethod.ZipDeploy, PublishProfileStore.List(_temp.Path).Single().Method);
+    }
+
+    [Fact]
+    public void Rename_RefusesTheNameOfAnotherProfile()
+    {
+        var staging = PublishProfileStore.Save(_temp.Path, new PublishProfile("Staging"));
+        PublishProfileStore.Save(_temp.Path, new PublishProfile("Production"));
+
+        Assert.Throws<IOException>(() => PublishProfileStore.Rename(staging, "Production"));
+        Assert.Equal(["Production", "Staging"], PublishProfileStore.List(_temp.Path).Select(p => p.Name));
+    }
+
+    [Fact]
+    public void Rename_CanChangeOnlyTheCase()
+    {
+        var saved = PublishProfileStore.Save(_temp.Path, new PublishProfile("staging"));
+
+        PublishProfileStore.Rename(saved, "Staging");
+
+        Assert.Equal(["Staging"], PublishProfileStore.List(_temp.Path).Select(p => p.Name));
+    }
+
+    [Fact]
+    public void Delete_RemovesTheProfileAndItsUserFile()
+    {
+        var saved = PublishProfileStore.Save(_temp.Path, new PublishProfile("Staging"));
+        PublishProfileStore.Save(_temp.Path, new PublishProfile("Production"));
+        File.WriteAllText(saved.FilePath + ".user", "<Project />");
+
+        PublishProfileStore.Delete(saved);
+
+        Assert.Equal(["Production.pubxml"], Directory.GetFiles(PublishProfileStore.GetProfilesFolder(_temp.Path)).Select(Path.GetFileName));
+    }
+
     [Theory]
     [InlineData("my-site - Web Deploy", "my-site - Web Deploy")]
     [InlineData("a/b:c", "a_b_c")]

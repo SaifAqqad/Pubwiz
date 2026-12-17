@@ -143,19 +143,57 @@ public sealed class PasswordProvider(IAnsiConsole console, ISecretStore store, A
         RemoveAndEnterAnother
     }
 
-    /// <summary>Removes a saved password. A failure is only a warning: the user is asked for the password anyway.</summary>
+    /// <summary>
+    /// Moves the saved password of a renamed profile to its new name: passwords are saved under the profile's file path.
+    /// Does nothing when none is saved.
+    /// </summary>
+    /// <param name="project">The profile's project, for the password's label.</param>
+    /// <param name="from">The profile before it was renamed.</param>
+    /// <param name="to">The renamed profile.</param>
+    /// <param name="cancellationToken">Cancels reading the saved password.</param>
+    public async Task MoveSavedAsync(ProjectInfo project, PublishProfile from, PublishProfile to, CancellationToken cancellationToken)
+    {
+        var key = SecretKeys.ForProfile(from);
+        if (await TryReadAsync(key, cancellationToken) is { } saved && await TrySaveAsync(project, to, saved, cancellationToken))
+        {
+            await TryDeleteAsync(key);
+        }
+    }
+
+    /// <summary>Removes the saved password of a profile that's being deleted. Does nothing when none is saved.</summary>
+    public async Task ForgetSavedAsync(PublishProfile profile, CancellationToken cancellationToken)
+    {
+        var key = SecretKeys.ForProfile(profile);
+        if (await TryReadAsync(key, cancellationToken) is not null)
+        {
+            await TryForgetAsync(key, profile);
+        }
+    }
+
+    /// <summary>Removes a saved password and says so. A failure is only a warning: the user is asked for the password anyway.</summary>
     private async Task TryForgetAsync(string key, PublishProfile profile)
+    {
+        if (await TryDeleteAsync(key))
+        {
+            console.MarkupLine($"[dim]Removed the saved password for {profile.Name.EscapeMarkup()}[/]");
+        }
+    }
+
+    /// <summary>Removes a saved password; a failure is written as a warning.</summary>
+    /// <returns><c>true</c> when it was removed.</returns>
+    private async Task<bool> TryDeleteAsync(string key)
     {
         try
         {
             // Not cancellable: once the user chose to remove it, a half-done removal would only confuse.
             await store.DeleteAsync(key, CancellationToken.None);
-            console.MarkupLine($"[dim]Removed the saved password for {profile.Name.EscapeMarkup()}[/]");
+            return true;
         }
         catch (SecretStoreException ex)
         {
             console.Write(Widgets.Warning($"Could not remove the saved password: {ex.Message}"));
             console.WriteLine();
+            return false;
         }
     }
 

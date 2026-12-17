@@ -6,6 +6,12 @@ namespace Pubwiz.Core.Profiles;
 /// </summary>
 public static class PublishProfileStore
 {
+    /// <summary>
+    /// Visual Studio keeps a profile's per-user settings (e.g. an encrypted password) next to it, in
+    /// <c>&lt;profile&gt;.pubxml.user</c>, so it goes wherever the profile goes.
+    /// </summary>
+    private const string UserFileSuffix = ".user";
+
     public static string GetProfilesFolder(string projectDirectory) => Path.Combine(projectDirectory, "Properties", "PublishProfiles");
 
     /// <summary>
@@ -47,6 +53,44 @@ public static class PublishProfileStore
     public static bool Exists(string projectDirectory, string profileName) => File.Exists(GetProfilePath(projectDirectory, profileName));
 
     /// <summary>
+    /// Renames a saved profile: moves its file, and the <c>.pubxml.user</c> file Visual Studio keeps next to it, if any.
+    /// </summary>
+    /// <param name="profile">A saved profile.</param>
+    /// <param name="newName">The new name; it's made valid with <see cref="ToValidName"/>.</param>
+    /// <returns>The profile under its new name and file path.</returns>
+    /// <exception cref="IOException">Another profile already has that name.</exception>
+    public static PublishProfile Rename(PublishProfile profile, string newName)
+    {
+        var filePath = GetFilePath(profile);
+        var name = ToValidName(newName);
+        var newFilePath = Path.Combine(Path.GetDirectoryName(filePath)!, name + PubxmlSerializer.FileExtension);
+
+        // A new name that only changes the case is the same file on Windows and macOS, not another profile.
+        if (!string.Equals(filePath, newFilePath, StringComparison.OrdinalIgnoreCase) && File.Exists(newFilePath))
+        {
+            throw new IOException($"A publish profile named '{name}' already exists.");
+        }
+
+        File.Move(filePath, newFilePath);
+        if (File.Exists(filePath + UserFileSuffix))
+        {
+            File.Move(filePath + UserFileSuffix, newFilePath + UserFileSuffix, overwrite: true);
+        }
+
+        return profile.CopyAs(name, newFilePath);
+    }
+
+    /// <summary>
+    /// Deletes a saved profile: its file, and the <c>.pubxml.user</c> file Visual Studio keeps next to it, if any.
+    /// </summary>
+    public static void Delete(PublishProfile profile)
+    {
+        var filePath = GetFilePath(profile);
+        File.Delete(filePath);
+        File.Delete(filePath + UserFileSuffix);
+    }
+
+    /// <summary>
     /// Turns any text into a valid profile (file) name, e.g. <c>my-site - Web Deploy</c> stays as is
     /// but <c>a/b:c</c> becomes <c>a_b_c</c>.
     /// </summary>
@@ -56,6 +100,9 @@ public static class PublishProfileStore
         var cleaned = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim(' ', '.');
         return cleaned.Length > 0 ? cleaned : "Profile";
     }
+
+    private static string GetFilePath(PublishProfile profile) =>
+        profile.FilePath ?? throw new ArgumentException("The profile must be saved first.", nameof(profile));
 
     private static string GetProfilePath(string projectDirectory, string profileName) =>
         Path.Combine(GetProfilesFolder(projectDirectory), ToValidName(profileName) + PubxmlSerializer.FileExtension);
