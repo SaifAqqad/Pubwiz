@@ -16,7 +16,7 @@
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
         <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.0" />
         <PackageVersion Include="Spectre.Console" Version="0.57.2" />
-        <PackageVersion Include="Spectre.Console.Cli" Version="0.57.2" />
+        <PackageVersion Include="Spectre.Console.Cli" Version="0.58.0" />
         <PackageVersion Include="Spectre.Console.Analyzer" Version="1.0.0" />
     </ItemGroup>
 
